@@ -1,0 +1,15 @@
+{
+  "$schema": "https://railway.com/railway.schema.json",
+  "build": {
+    "dockerfilePath": "Dockerfile"
+  },
+  "deploy": {
+    "startCommand": "python main.py",
+    "cronSchedule": "0 8 */3 * *",
+    "restartPolicyType": "NEVER",
+    "healthcheckPath": null,
+    "sleepApplication": false,
+    "runtime": "V2"
+  }
+}
+
