@@ -63,6 +63,7 @@ def run_scraper() -> int:
     logger.info("Hackathon refresh started at %s", now.isoformat().replace("+00:00", "Z"))
 
     events = []
+    excluded_events = []
     failures = []
     rejected = Counter()
     for platform, module_name, function_name in SCRAPERS:
@@ -92,6 +93,7 @@ def run_scraper() -> int:
                 continue
             if not is_student_suitable(event):
                 rejected["published rules exclude undergraduates"] += 1
+                excluded_events.append(event)
                 continue
             accepted.append(event)
         events.extend(accepted)
@@ -110,7 +112,7 @@ def run_scraper() -> int:
     try:
         from src.sheets import append_hackathons, mark_scrape_successful
 
-        append_hackathons(events)
+        append_hackathons(events, excluded_events=excluded_events)
     except Exception:
         logger.exception("Google Sheets refresh failed.")
         return 1

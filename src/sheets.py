@@ -214,7 +214,10 @@ def _write_sheet(worksheet, events: list[dict]) -> None:
     })
 
 
-def append_hackathons(hackathons: list[dict]) -> int:
+def append_hackathons(
+    hackathons: list[dict],
+    excluded_events: list[dict] | None = None,
+) -> int:
     """Refresh the upcoming-events sheet, migrating legacy headers when needed."""
     sheet_name = os.environ.get("SHEET_NAME", "Hackathons").strip() or "Hackathons"
     client, sheet_id = _get_client_and_id()
@@ -222,6 +225,16 @@ def append_hackathons(hackathons: list[dict]) -> int:
 
     # Do not suppress read/write errors: Railway must report failed persistence.
     existing = _read_existing(worksheet)
+    excluded_keys = set()
+    for raw in excluded_events or []:
+        event = normalize_event(raw, raw.get("Platform", ""))
+        excluded_keys.update(duplicate_keys(event))
+    if excluded_keys:
+        existing = [
+            event for event in existing
+            if not duplicate_keys(event).intersection(excluded_keys)
+        ]
+
     fresh = []
     rejected = 0
     for raw in hackathons:
