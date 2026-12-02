@@ -7,8 +7,10 @@ import requests
 from bs4 import BeautifulSoup
 import re
 import logging
-from datetime import datetime, date
-from src.scrapers.common import create_session, image_from_html
+from datetime import datetime, date, timedelta, timezone
+from html import unescape
+from urllib.parse import urlsplit
+from src.scrapers.common import create_session, image_from_html, parse_date_range
 
 logger = logging.getLogger(__name__)
 SESSION = create_session()
@@ -16,25 +18,24 @@ SESSION = create_session()
 HEADERS = {
     "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
                   "(KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
-    "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+    "Accept": "text/markdown,text/plain,text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
 }
 
-# MLH uses season-based URLs; try current and next season
 def _season_urls():
-    """Check the current, previous, and next two MLH season pages."""
+    """Return the official current- and next-season Markdown schedules."""
     year = date.today().year
-    return [f"https://mlh.io/seasons/{season}/events" for season in range(year - 1, year + 3)]
+    return [f"https://www.mlh.com/seasons/{season}/events.md" for season in range(year, year + 2)]
 
 
 def _extract_mode(location_text):
-    """Determine mode from location string."""
+    """Normalize MLH's format column to the sheet's mode values."""
     loc = str(location_text).lower()
-    if "digital" in loc or "online" in loc or "virtual" in loc:
-        return "Online"
     if "hybrid" in loc:
         return "Hybrid"
-    if location_text and location_text.strip():
-        return "In-Person"
+    if "digital" in loc or "online" in loc or "virtual" in loc:
+        return "Online"
+    if "person" in loc or loc.strip():
+        return "In Person"
     return "Online"
 
 
@@ -99,136 +100,116 @@ def _parse_date_range(date_text):
 
 
 def fetch_hackathons(max_pages=5):
-    """
-    Fetch upcoming hackathons from MLH.
-    Returns list of hackathon dicts with standardized fields.
-    """
+    """Fetch future events from MLH's official Markdown schedules."""
+    del max_pages
     all_hackathons = []
-    seen_links = set()
+    seen_urls = set()
     successful_pages = 0
+    invalid_date_rows = 0
+    india_timezone = timezone(timedelta(hours=5, minutes=30))
+    today = datetime.now(india_timezone).date()
+    scraped_at = datetime.now(timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z")
 
-    for url in _season_urls():
+    for schedule_markdown_url in _season_urls():
+        logger.info("Fetching MLH schedule: %s", schedule_markdown_url)
         try:
-            logger.info(f"Fetching MLH events from: {url}")
-            resp = SESSION.get(url, headers=HEADERS, timeout=30)
+            response = SESSION.get(schedule_markdown_url, headers=HEADERS, timeout=30)
+            response.raise_for_status()
+        except requests.RequestException as error:
+            logger.error("MLH schedule failed for %s: %s", schedule_markdown_url, error)
+            continue
+        successful_pages += 1
 
-            if resp.status_code != 200:
-                logger.warning(f"MLH returned {resp.status_code} for {url}")
+        schedule_url = schedule_markdown_url.removesuffix(".md")
+        parsed_from_page = 0
+        for line in response.text.splitlines():
+            if not line.lstrip().startswith("|"):
                 continue
-            successful_pages += 1
+            cells = [cell.strip() for cell in line.strip().strip("|").split("|")]
+            if len(cells) < 4:
+                continue
+            if not cells[0].startswith("[") or "](" not in cells[0] or not cells[0].endswith(")"):
+                continue
+            name_part, url_part = cells[0][1:].rsplit("](", 1)
+            if not url_part.startswith(("https://", "http://")) or not url_part.endswith(")"):
+                continue
 
-            soup = BeautifulSoup(resp.text, "html.parser")
+            name = unescape(name_part.replace(chr(92) + "_", "_")).strip()
+            markdown_event_url = url_part[:-1]
+            start_date, end_date = parse_date_range(cells[1])
+            try:
+                start_day = date.fromisoformat(start_date)
+                end_day = date.fromisoformat(end_date)
+            except ValueError:
+                invalid_date_rows += 1
+                logger.debug("Skipping MLH event with invalid dates: %s / %s", name, cells[1])
+                continue
+            if start_day < today or end_day < start_day:
+                continue
 
-            # Try multiple CSS selectors for event cards
-            event_cards = soup.select(
-                "div.event-wrapper, div.feature-card, div.event-card, "
-                "div.event, article.event"
+            event_url = (
+                markdown_event_url[:-3]
+                if markdown_event_url.lower().endswith(".md")
+                else markdown_event_url
             )
+            if not name or event_url in seen_urls:
+                continue
+            seen_urls.add(event_url)
 
-            if not event_cards:
-                # Fallback: look for links inside event-related containers
-                event_cards = soup.find_all("div", class_=re.compile(r"event|card", re.I))
+            location = unescape(cells[2].replace(chr(92) + "_", "_")).strip()
+            format_text = unescape(cells[3]).strip()
+            mode = _extract_mode(format_text or location)
+            location_display = "Online" if mode == "Online" else location or mode
 
-            logger.info(f"Found {len(event_cards)} event containers on MLH")
-
-            for card in event_cards:
-                try:
-                    # Name
-                    name_elem = card.select_one(
-                        "h3, h4, .event-title, .card-title, [itemprop='name']"
+            image_url = ""
+            description = ""
+            try:
+                detail_response = SESSION.get(event_url, headers=HEADERS, timeout=20)
+                if detail_response.status_code == 200:
+                    detail_soup = BeautifulSoup(detail_response.text, "html.parser")
+                    image_url = image_from_html(detail_soup, event_url)
+                    description_tag = (
+                        detail_soup.find("meta", attrs={"name": "description"})
+                        or detail_soup.find("meta", attrs={"property": "og:description"})
                     )
-                    if not name_elem:
-                        continue
-                    name = name_elem.get_text(strip=True)
-                    if not name or len(name) < 3:
-                        continue
+                    if description_tag:
+                        description = description_tag.get("content", "").strip()
+                else:
+                    logger.debug("MLH event page returned %s for %s", detail_response.status_code, event_url)
+            except requests.RequestException as error:
+                logger.debug("Could not fetch MLH image/details for %s: %s", event_url, error)
 
-                    # Link — try to find the event-specific link (Devpost, etc.)
-                    link_elem = card.find("a", href=True)
-                    link = ""
-                    if link_elem:
-                        href = link_elem.get("href", "")
-                        link = href if href.startswith("http") else f"https://mlh.io{href}"
+            event_id = urlsplit(event_url).path.rstrip("/").rsplit("/", 1)[-1]
+            all_hackathons.append({
+                "Hackathon Name": name,
+                "Platform": "MLH",
+                "Theme / Category": "Multi-track",
+                "Organizer": "Major League Hacking",
+                "Prize Pool": "",
+                "Mode": mode,
+                "Team Eligibility": "Open to Students",
+                "Registration Link": event_url,
+                "Source URL": schedule_url,
+                "External Source ID": event_id,
+                "Image URL": image_url,
+                "Description": description,
+                "Participation Restriction": "Students; check event page for specific eligibility rules",
+                "Location": location_display,
+                "Start Date": start_date,
+                "End Date": end_date,
+                "Registration Deadline": "",
+                "Scraped At": scraped_at,
+            })
+            parsed_from_page += 1
 
-                    # Also check for data attributes with URLs
-                    if not link or link == url:
-                        for a_tag in card.find_all("a", href=True):
-                            h = a_tag.get("href", "")
-                            if h.startswith("http") and "mlh.io" not in h:
-                                link = h
-                                break
-                        if not link:
-                            # Use the first link in the card
-                            for a_tag in card.find_all("a", href=True):
-                                h = a_tag.get("href", "")
-                                if h and h != "#":
-                                    link = h if h.startswith("http") else f"https://mlh.io{h}"
-                                    break
+        logger.info(
+            "MLH schedule %s: %d future events parsed.",
+            schedule_url, parsed_from_page,
+        )
 
-                    if link in seen_links:
-                        continue
-                    if link:
-                        seen_links.add(link)
-
-                    # Date
-                    date_elem = card.select_one(
-                        ".event-date, [itemprop='startDate'], [itemprop='date'], "
-                        "p.event-date, span.event-date, time"
-                    )
-                    date_text = date_elem.get_text(strip=True) if date_elem else ""
-                    start_date, end_date = _parse_date_range(date_text)
-
-                    # Location
-                    loc_elem = card.select_one(
-                        ".event-location, [itemprop='address'], [itemprop='location'], "
-                        "span.event-location, div.event-location"
-                    )
-                    location = loc_elem.get_text(strip=True) if loc_elem else "TBA"
-
-                    # Mode badge
-                    badge_elem = card.select_one(
-                        ".event-badge, .event-hybrid-badge, .badge, .event-type"
-                    )
-                    badge_text = badge_elem.get_text(strip=True) if badge_elem else ""
-
-                    mode = _extract_mode(f"{location} {badge_text}")
-
-                    if mode == "Online":
-                        location_display = "Online"
-                    else:
-                        location_display = location if location and location != "TBA" else mode
-
-                    hackathon = {
-                        "Hackathon Name": name,
-                        "Platform": "MLH",
-                        "Theme / Category": "General / Multi-Track",
-                        "Organizer": "MLH",
-                        "Prize Pool": "Check Event Page",
-                        "Mode": mode,
-                        "Team Eligibility": "Open to Students",
-                        "Registration Link": link or url,
-                        "Source URL": url,
-                        "External Source ID": re.sub(r"[^a-zA-Z0-9]+", "-", name).strip("-").lower(),
-                        "Image URL": image_from_html(card, "https://mlh.io"),
-                        "Participation Restriction": "Students Only (MLH Season)",
-                        "Location": location_display,
-                        "Start Date": start_date,
-                        "End Date": end_date,
-                        "Registration Deadline": "Check Event Page",
-                        "Scraped At": datetime.utcnow().strftime("%d %b %Y %H:%M UTC"),
-                    }
-                    all_hackathons.append(hackathon)
-
-                except Exception as e:
-                    logger.debug(f"Error parsing MLH event card: {e}")
-                    continue
-
-        except requests.RequestException as e:
-            logger.error(f"Failed to fetch MLH page {url}: {e}")
-        except Exception as e:
-            logger.error(f"MLH scraper error: {e}", exc_info=True)
-
-    logger.info(f"Fetched {len(all_hackathons)} hackathons from MLH.")
+    if invalid_date_rows:
+        logger.warning("Skipped %d MLH listings with invalid or missing dates.", invalid_date_rows)
+    logger.info("Fetched %d future events from MLH.", len(all_hackathons))
     if successful_pages == 0:
-        raise RuntimeError("No MLH season page could be fetched.")
+        raise RuntimeError("No MLH official season schedule could be fetched.")
     return all_hackathons

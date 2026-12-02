@@ -32,6 +32,7 @@ The first four headers are required. Dates use ISO format when the source provid
 ## Upcoming-event and duplicate rules
 
 - The event must have a name, an event-specific registration URL verified either on a trusted platform or from that platform's published event listing, and a parseable future start date.
+- Date-only event dates are compared with India local date. Listings without a parseable start date are excluded rather than guessed.
 - Events with an expired registration deadline, a past end date, or a published rule excluding undergraduate students are omitted.
 - Duplicate links, source IDs, and matching event names with the same start date and location are merged. Fresh non-empty fields update the stored row.
 - Existing upcoming events are retained when one platform temporarily fails. Expired and obvious test/sample listings are removed during the daily sheet cleanup.

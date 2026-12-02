@@ -5,7 +5,7 @@ from __future__ import annotations
 import html
 import re
 import unicodedata
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from urllib.parse import parse_qsl, urlencode, urljoin, urlsplit, urlunsplit
 
 import requests
@@ -71,6 +71,7 @@ TRUSTED_DOMAINS = (
     "devfolio.co",
     "devpost.com",
     "mlh.io",
+    "mlh.com",
     "hackerearth.com",
 )
 
@@ -388,7 +389,9 @@ def normalize_event(record: dict, platform: str = "") -> dict:
 
 def is_upcoming_event(event: dict, today: date | None = None) -> bool:
     """Keep only events with a parseable future start and an open deadline."""
-    today = today or datetime.now(timezone.utc).date()
+    # This tracker serves students on India time, while Railway runs in UTC.
+    india_timezone = timezone(timedelta(hours=5, minutes=30))
+    today = today or datetime.now(india_timezone).date()
     start_date = date.fromisoformat(event["Start Date"]) if event.get("Start Date") else None
     end_date = date.fromisoformat(event["End Date"]) if event.get("End Date") else None
     deadline = date.fromisoformat(event["Registration Deadline"]) if event.get("Registration Deadline") else None
