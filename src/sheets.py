@@ -193,10 +193,14 @@ def _write_sheet(worksheet, events: list[dict]) -> None:
     rows = [[event.get(header, "") for header in SHEET_HEADERS] for event in events]
     matrix = [SHEET_HEADERS, *rows]
 
-    # Keep edits in one bounded Sheets request and avoid stale rows beneath the refresh.
-    target_row_count = len(matrix)
+    # Keep the header and data in one bounded Sheets request.
     worksheet.update("A1", matrix, value_input_option="RAW")
-    worksheet.resize(rows=target_row_count, cols=len(SHEET_HEADERS))
+    # Clear leftovers before shrinking. Keep one blank data row because Sheets
+    # does not allow a sheet with only its frozen header row.
+    clear_from_row = len(matrix) + 1
+    if worksheet.row_count >= clear_from_row:
+        worksheet.batch_clear([f"A{clear_from_row}:R{worksheet.row_count}"])
+    worksheet.resize(rows=max(2, len(matrix)), cols=len(SHEET_HEADERS))
     worksheet.freeze(rows=1)
     worksheet.format("A1:R1", {
         "backgroundColor": {"red": 0.137, "green": 0.231, "blue": 0.314},
