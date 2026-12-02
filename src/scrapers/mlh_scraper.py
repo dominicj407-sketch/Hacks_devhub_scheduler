@@ -167,9 +167,16 @@ def fetch_hackathons(max_pages=5):
 
             image_url = ""
             description = ""
+            eligibility = "Students; check event page for specific eligibility rules"
             try:
                 detail_response = SESSION.get(event_url, headers=EVENT_HEADERS, timeout=20)
                 if detail_response.status_code == 200:
+                    if re.search(
+                        r"high[\s_-]+school[\s_-]+students?[\s_-]+only",
+                        detail_response.text,
+                        re.IGNORECASE,
+                    ):
+                        eligibility = "High School Students Only"
                     detail_soup = BeautifulSoup(detail_response.text, "html.parser")
                     image_url = image_from_html(detail_soup, event_url)
                     description_tag = (
@@ -197,7 +204,7 @@ def fetch_hackathons(max_pages=5):
                 "External Source ID": event_id,
                 "Image URL": image_url,
                 "Description": description,
-                "Participation Restriction": "Students; check event page for specific eligibility rules",
+                "Participation Restriction": eligibility,
                 "Location": location_display,
                 "Start Date": start_date,
                 "End Date": end_date,
