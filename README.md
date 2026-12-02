@@ -34,10 +34,10 @@ The first four headers are required. Dates use ISO format when the source provid
 - The event must have a name, an event-specific registration URL verified either on a trusted platform or from that platform's published event listing, and a parseable future start date.
 - Events with an expired registration deadline, a past end date, or a published rule excluding undergraduate students are omitted.
 - Duplicate links, source IDs, and matching event names with the same start date and location are merged. Fresh non-empty fields update the stored row.
-- Existing upcoming events are retained when one platform temporarily fails. Expired events are removed during the next successful sheet refresh.
+- Existing upcoming events are retained when one platform temporarily fails. Expired and obvious test/sample listings are removed during the daily sheet cleanup.
 - Sheet values are written as raw text. This avoids interpreting scraped text as a spreadsheet formula.
 
-The schedule guard is stored in a separate `_Scheduler` worksheet. It records the last successful complete scrape and avoids scraping again until 72 hours have passed. Railway runs the short guard once daily at 08:00 UTC. A partial run still updates available event data, logs the failed source, and exits with an error so Railway reports the failure and retries the next day. If every source fails, the event worksheet is left untouched.
+The schedule guard is stored in a separate `_Scheduler` worksheet. It records the last successful complete scrape and avoids scraping again until 72 hours have passed. Railway runs the short guard once daily at 08:00 UTC. On skipped days, the guard still removes expired events and placeholder listings from the sheet without scraping sources. A partial run updates available event data, logs the failed source, and exits with an error so Railway reports the failure and retries the next day. If every source fails, the event worksheet is left untouched.
 
 The Google Sheet is the persistent scheduled output. To use an Excel workbook, import the first `Hackathons` tab from `hackathons_import_template.xlsx`, or download the populated Google Sheet as Microsoft Excel (`.xlsx`).
 
@@ -60,7 +60,7 @@ Set `FORCE_SCRAPE_ONCE=true` to bypass the 72-hour interval for one run. Reset i
 
 ## Railway deployment
 
-Deploy this repository as a Railway cron service. `railway.json` builds the Docker image and starts `python main.py`. Add these variables in Railway:
+Deploy this repository as a Railway cron service. `.railway/railway.ts` configures the Docker build, start command, and cron schedule. Add these variables in Railway:
 
 | Variable | Value |
 | --- | --- |
@@ -68,7 +68,7 @@ Deploy this repository as a Railway cron service. `railway.json` builds the Dock
 | `GOOGLE_CREDENTIALS_JSON` | Service account JSON on one line |
 | `SHEET_NAME` | Optional worksheet name, default `Hackathons` |
 
-Railway runs the guard at 08:00 UTC daily. The Google Sheet state ensures the actual full scrape runs no more often than once per 72 hours. The schedule is UTC and Railway requires the process to exit when each run finishes.
+Railway runs the guard at 08:00 UTC daily. The Google Sheet state ensures the actual full scrape runs no more often than once per 72 hours, and skipped runs only clean expired and placeholder rows. The schedule is UTC and Railway requires the process to exit when each run finishes.
 
 ## Source and data limitations
 

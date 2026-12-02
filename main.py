@@ -11,6 +11,7 @@ from datetime import datetime, timezone
 from dotenv import load_dotenv
 
 from src.scrapers.common import (
+    is_placeholder_event,
     is_student_suitable,
     is_verified_registration,
     is_upcoming_event,
@@ -42,7 +43,17 @@ def run_scraper() -> int:
         from src.sheets import should_run_scrape
 
         if not should_run_scrape(force=force):
-            logger.info("Skipping today. The last successful scrape was less than three days ago.")
+            try:
+                from src.sheets import append_hackathons
+
+                append_hackathons([])
+            except Exception:
+                logger.exception("Daily cleanup of expired or placeholder events failed.")
+                return 1
+            logger.info(
+                "Skipping the full scrape until 72 hours have passed; "
+                "expired and placeholder rows were cleaned up."
+            )
             return 0
     except Exception:
         logger.exception("Could not check the persisted three-day schedule.")
@@ -69,6 +80,9 @@ def run_scraper() -> int:
             event = normalize_event(raw, platform)
             if not event["Name"] or not event["Registration URL"]:
                 rejected["missing name or event URL"] += 1
+                continue
+            if is_placeholder_event(event):
+                rejected["test, sample, or demo listing"] += 1
                 continue
             if not is_verified_registration(event):
                 rejected["outside trusted platform domains"] += 1

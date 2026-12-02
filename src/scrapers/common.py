@@ -79,6 +79,8 @@ PLACEHOLDERS = {
     "none", "null", "not available", "open theme",
 }
 
+PLACEHOLDER_EVENT_PREFIXES = {"test", "sample", "demo", "example", "dummy", "placeholder", "qa"}
+
 IMAGE_KEYS = (
     "cover_image_url", "cover_image", "banner_image_url", "banner_image",
     "thumbnail_url", "thumbnail", "image_url", "image", "logo_url", "logo",
@@ -238,6 +240,27 @@ def is_trusted_event_url(value) -> bool:
     if path in listing_paths:
         return host.endswith(".devpost.com") and host not in {"www.devpost.com", "api.devpost.com"}
     return True
+
+
+def is_placeholder_event(event: dict) -> bool:
+    """Reject obvious test, sample, and demo listings from trusted platforms."""
+    name = clean_text(event.get("Name", ""))
+    if not name:
+        return False
+
+    # Split CamelCase too, so titles like TestSubmissionHackathon are rejected.
+    separated = re.sub(r"([a-z0-9])([A-Z])", r"\1 \2", name)
+    words = re.findall(r"[a-z0-9]+", separated.casefold())
+    if words and words[0] in PLACEHOLDER_EVENT_PREFIXES:
+        return True
+
+    # Also handle all-lowercase or all-uppercase compound placeholder names.
+    compact = re.sub(r"[^a-z0-9]+", "", name.casefold())
+    return any(
+        compact.startswith(prefix + suffix)
+        for prefix in PLACEHOLDER_EVENT_PREFIXES
+        for suffix in ("submission", "hackathon", "event", "challenge")
+    )
 
 
 def is_verified_registration(event: dict) -> bool:

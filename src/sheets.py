@@ -16,6 +16,7 @@ from src.scrapers.common import (
     SHEET_HEADERS,
     canonicalize_url,
     duplicate_keys,
+    is_placeholder_event,
     is_student_suitable,
     is_verified_registration,
     is_upcoming_event,
@@ -141,6 +142,8 @@ def _read_existing(worksheet) -> list[dict]:
         event = normalize_event(raw, raw.get("Platform", ""))
         if not event["Name"] or not event["Registration URL"]:
             continue
+        if is_placeholder_event(event):
+            continue
         if not is_verified_registration(event):
             continue
         if not is_upcoming_event(event) or not is_student_suitable(event):
@@ -220,6 +223,9 @@ def append_hackathons(hackathons: list[dict]) -> int:
     for raw in hackathons:
         event = normalize_event(raw, raw.get("Platform", ""))
         if not event["Name"] or not event["Registration URL"]:
+            rejected += 1
+            continue
+        if is_placeholder_event(event):
             rejected += 1
             continue
         if not is_verified_registration(event):
