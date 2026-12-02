@@ -20,6 +20,10 @@ HEADERS = {
                   "(KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
     "Accept": "text/markdown,text/plain,text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
 }
+EVENT_HEADERS = {
+    **HEADERS,
+    "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+}
 
 def _season_urls():
     """Return the official current- and next-season Markdown schedules."""
@@ -164,7 +168,7 @@ def fetch_hackathons(max_pages=5):
             image_url = ""
             description = ""
             try:
-                detail_response = SESSION.get(event_url, headers=HEADERS, timeout=20)
+                detail_response = SESSION.get(event_url, headers=EVENT_HEADERS, timeout=20)
                 if detail_response.status_code == 200:
                     detail_soup = BeautifulSoup(detail_response.text, "html.parser")
                     image_url = image_from_html(detail_soup, event_url)
