@@ -1,13 +1,26 @@
-"""
-Google Sheets integration module.
-Handles authentication, appending data, and deduplication.
-"""
+"""Google Sheets output with safe schema migration and refreshable deduplication."""
+
+from __future__ import annotations
+
+import json
+import logging
+import os
+from datetime import datetime, timedelta, timezone
+from typing import Iterable
 
 import gspread
 from google.oauth2.service_account import Credentials
-import json
-import os
-import logging
+
+from src.scrapers.common import (
+    HEADER_ALIASES,
+    SHEET_HEADERS,
+    canonicalize_url,
+    duplicate_keys,
+    is_student_suitable,
+    is_verified_registration,
+    is_upcoming_event,
+    normalize_event,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -16,179 +29,213 @@ SCOPES = [
     "https://www.googleapis.com/auth/drive",
 ]
 
-# Standard column headers for the sheet (with Mode column)
-COLUMN_HEADERS = [
-    "Hackathon Name",
-    "Platform",
-    "Theme / Category",
-    "Organizer",
-    "Prize Pool",
-    "Mode",
-    "Team Eligibility",
-    "Registration Link",
-    "Participation Restriction",
-    "Location",
-    "Start Date",
-    "End Date",
-    "Registration Deadline",
-    "Scraped At",
-]
-
 
 def _get_credentials():
-    """Load Google service account credentials from environment."""
-    creds_json = os.environ.get("GOOGLE_CREDENTIALS_JSON", "")
-
-    if not creds_json:
-        # Try loading from a file path
-        creds_file = os.environ.get("GOOGLE_CREDENTIALS_FILE", "credentials.json")
-        if os.path.exists(creds_file):
-            with open(creds_file, "r") as f:
-                creds_info = json.load(f)
-        else:
-            raise ValueError(
-                "No Google credentials found. Set GOOGLE_CREDENTIALS_JSON env var "
-                "or provide a credentials.json file."
-            )
-    else:
+    """Load a Google service account from an environment value or file."""
+    creds_json = os.environ.get("GOOGLE_CREDENTIALS_JSON", "").strip()
+    if creds_json:
         creds_info = json.loads(creds_json)
+    else:
+        creds_file = os.environ.get("GOOGLE_CREDENTIALS_FILE", "credentials.json")
+        if not os.path.isfile(creds_file):
+            raise ValueError(
+                "Set GOOGLE_CREDENTIALS_JSON, or provide GOOGLE_CREDENTIALS_FILE "
+                "(defaults to credentials.json)."
+            )
+        with open(creds_file, "r", encoding="utf-8") as stream:
+            creds_info = json.load(stream)
+    return Credentials.from_service_account_info(creds_info, scopes=SCOPES)
 
-    credentials = Credentials.from_service_account_info(creds_info, scopes=SCOPES)
-    return credentials
 
-
-def _get_or_create_sheet(client, sheet_id, sheet_name):
-    """Open the spreadsheet and get/create the target worksheet."""
+def _get_worksheet(client, sheet_id: str, sheet_name: str):
     spreadsheet = client.open_by_key(sheet_id)
-
     try:
-        worksheet = spreadsheet.worksheet(sheet_name)
+        return spreadsheet.worksheet(sheet_name)
     except gspread.WorksheetNotFound:
-        logger.info(f"Worksheet '{sheet_name}' not found. Creating it...")
-        worksheet = spreadsheet.add_worksheet(
-            title=sheet_name, rows=1000, cols=len(COLUMN_HEADERS)
-        )
-
-    # Ensure headers exist
-    existing_values = worksheet.get_all_values()
-    if not existing_values or existing_values[0] != COLUMN_HEADERS:
-        if not existing_values:
-            worksheet.append_row(COLUMN_HEADERS, value_input_option="RAW")
-            logger.info("Added column headers to sheet.")
-        elif existing_values[0] != COLUMN_HEADERS:
-            worksheet.update("A1", [COLUMN_HEADERS], value_input_option="RAW")
-            logger.info("Updated column headers.")
-
-    return worksheet
+        logger.info("Creating worksheet %r", sheet_name)
+        return spreadsheet.add_worksheet(title=sheet_name, rows=1000, cols=len(SHEET_HEADERS))
 
 
-def _get_existing_entries(worksheet):
-    """
-    Get existing entries for deduplication.
-    Uses a composite key of (Hackathon Name, Registration Link) to detect duplicates.
-    """
+def _get_schedule_worksheet(client, sheet_id: str):
+    spreadsheet = client.open_by_key(sheet_id)
     try:
-        all_values = worksheet.get_all_values()
-        if len(all_values) <= 1:
-            return set()
-
-        headers = all_values[0]
-
-        # Find column indices
-        try:
-            name_idx = headers.index("Hackathon Name")
-        except ValueError:
-            name_idx = 0
-
-        try:
-            link_idx = headers.index("Registration Link")
-        except ValueError:
-            link_idx = -1
-
-        existing = set()
-        for row in all_values[1:]:
-            # Create composite key for stronger deduplication
-            name = row[name_idx].strip().lower() if len(row) > name_idx else ""
-            link = row[link_idx].strip().lower() if link_idx >= 0 and len(row) > link_idx else ""
-
-            if link:
-                existing.add(link)  # Primary dedup: by URL
-            if name:
-                existing.add(name)  # Secondary dedup: by name
-
-        return existing
-    except Exception as e:
-        logger.warning(f"Error fetching existing entries: {e}")
-        return set()
+        return spreadsheet.worksheet("_Scheduler")
+    except gspread.WorksheetNotFound:
+        return spreadsheet.add_worksheet(title="_Scheduler", rows=10, cols=2)
 
 
-def append_hackathons(hackathons):
-    """
-    Append hackathon data to Google Sheets, skipping duplicates.
-    Deduplicates by both registration link AND hackathon name.
-
-    Args:
-        hackathons: List of hackathon dictionaries.
-
-    Returns:
-        int: Number of new hackathons added.
-    """
-    sheet_id = os.environ.get("GOOGLE_SHEET_ID", "")
-    sheet_name = os.environ.get("SHEET_NAME", "Hackathons")
-
+def _get_client_and_id():
+    sheet_id = os.environ.get("GOOGLE_SHEET_ID", "").strip()
     if not sheet_id:
         raise ValueError("GOOGLE_SHEET_ID environment variable is not set.")
+    credentials = _get_credentials()
+    return gspread.authorize(credentials), sheet_id
 
-    # Authenticate
-    creds = _get_credentials()
-    client = gspread.authorize(creds)
-    logger.info("Authenticated with Google Sheets.")
 
-    # Get worksheet
-    worksheet = _get_or_create_sheet(client, sheet_id, sheet_name)
+def should_run_scrape(force: bool = False, interval_days: int = 3) -> bool:
+    """Use persistent sheet metadata to enforce a rolling 72-hour interval."""
+    if force:
+        logger.info("Scrape interval bypassed by FORCE_SCRAPE_ONCE.")
+        return True
+    client, sheet_id = _get_client_and_id()
+    worksheet = _get_schedule_worksheet(client, sheet_id)
+    values = worksheet.get("A1:B1")
+    if not values or len(values[0]) < 2:
+        return True
+    last_value = values[0][1].strip()
+    if not last_value:
+        return True
+    try:
+        last_run = datetime.fromisoformat(last_value.replace("Z", "+00:00"))
+        if last_run.tzinfo is None:
+            last_run = last_run.replace(tzinfo=timezone.utc)
+    except ValueError:
+        logger.warning("Ignoring invalid persisted scrape timestamp %r.", last_value)
+        return True
 
-    # Get existing entries for deduplication
-    existing = _get_existing_entries(worksheet)
-    logger.info(f"Found {len(existing)} existing dedup keys in sheet.")
+    elapsed = datetime.now(timezone.utc) - last_run.astimezone(timezone.utc)
+    if elapsed < timedelta(days=interval_days) and elapsed >= timedelta(0):
+        next_run = last_run.astimezone(timezone.utc) + timedelta(days=interval_days)
+        logger.info("Next scrape due at %s.", next_run.isoformat().replace("+00:00", "Z"))
+        return False
+    return True
 
-    # Filter out duplicates
-    new_hackathons = []
-    for h in hackathons:
-        link = str(h.get("Registration Link", "")).strip().lower()
-        name = str(h.get("Hackathon Name", "")).strip().lower()
 
-        # Skip if link OR name already exists
-        if link and link in existing:
+def mark_scrape_successful() -> None:
+    """Persist the last successful full scrape for the rolling interval guard."""
+    client, sheet_id = _get_client_and_id()
+    worksheet = _get_schedule_worksheet(client, sheet_id)
+    successful_at = datetime.now(timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z")
+    worksheet.update("A1:B1", [["Last Successful Scrape UTC", successful_at]], value_input_option="RAW")
+
+
+def _header_mapping(headers: list[str]) -> dict[str, int]:
+    """Map recognized current or legacy header names to canonical schema names."""
+    mapping: dict[str, int] = {}
+    for index, header in enumerate(headers):
+        normalized = " ".join(str(header).strip().casefold().split())
+        canonical = HEADER_ALIASES.get(normalized)
+        if canonical and canonical not in mapping:
+            mapping[canonical] = index
+    return mapping
+
+
+def _read_existing(worksheet) -> list[dict]:
+    values = worksheet.get_all_values()
+    if not values or len(values) < 2:
+        return []
+
+    column_map = _header_mapping(values[0])
+    if "Name" not in column_map:
+        raise ValueError(
+            "The existing worksheet has data but no recognized Name header. "
+            "Refusing to replace it with the new schema."
+        )
+
+    entries = []
+    for row in values[1:]:
+        raw = {
+            key: row[index] if index < len(row) else ""
+            for key, index in column_map.items()
+        }
+        event = normalize_event(raw, raw.get("Platform", ""))
+        if not event["Name"] or not event["Registration URL"]:
             continue
-        if name and name in existing:
+        if not is_verified_registration(event):
             continue
+        if not is_upcoming_event(event) or not is_student_suitable(event):
+            continue
+        entries.append(event)
+    return entries
 
-        new_hackathons.append(h)
 
-        # Add to seen set to prevent intra-batch duplicates too
-        if link:
-            existing.add(link)
-        if name:
-            existing.add(name)
+def _merge_events(existing: Iterable[dict], fresh: Iterable[dict]) -> list[dict]:
+    """Upsert by URL/source ID/event fingerprint; fresh non-empty fields win."""
+    merged: list[dict] = []
+    key_to_index: dict[tuple[str, ...], int] = {}
 
-    if not new_hackathons:
-        logger.info("No new hackathons to add (all duplicates).")
-        return 0
+    for candidate in [*existing, *fresh]:
+        keys = duplicate_keys(candidate)
+        matching = {key_to_index[key] for key in keys if key in key_to_index}
+        if not matching:
+            index = len(merged)
+            merged.append(dict(candidate))
+        else:
+            index = min(matching)
+            base = dict(merged[index])
+            for matched_index in sorted(matching - {index}, reverse=True):
+                for field, value in merged[matched_index].items():
+                    if not base.get(field) and value:
+                        base[field] = value
+                merged.pop(matched_index)
+                for key, stored_index in list(key_to_index.items()):
+                    if stored_index == matched_index:
+                        key_to_index.pop(key, None)
+                    elif stored_index > matched_index:
+                        key_to_index[key] = stored_index - 1
+                if matched_index < index:
+                    index -= 1
+            for field, value in candidate.items():
+                if value not in (None, ""):
+                    base[field] = value
+            merged[index] = base
+        for key in duplicate_keys(merged[index]):
+            key_to_index[key] = index
 
-    # Prepare rows
-    rows = []
-    for h in new_hackathons:
-        row = [str(h.get(col, "N/A")) for col in COLUMN_HEADERS]
-        rows.append(row)
+    return merged
 
-    # Batch append (max 500 at a time to avoid API limits)
-    batch_size = 500
-    total_added = 0
-    for i in range(0, len(rows), batch_size):
-        batch = rows[i:i + batch_size]
-        worksheet.append_rows(batch, value_input_option="USER_ENTERED")
-        total_added += len(batch)
-        logger.info(f"Appended batch of {len(batch)} rows (total: {total_added})")
 
-    logger.info(f"✅ Appended {total_added} new hackathons to Google Sheets.")
-    return total_added
+def _write_sheet(worksheet, events: list[dict]) -> None:
+    """Write headers and rows together, clearing only leftover old data rows."""
+    rows = [[event.get(header, "") for header in SHEET_HEADERS] for event in events]
+    matrix = [SHEET_HEADERS, *rows]
+
+    # Keep edits in one bounded Sheets request and avoid stale rows beneath the refresh.
+    target_row_count = len(matrix)
+    worksheet.update("A1", matrix, value_input_option="RAW")
+    worksheet.resize(rows=target_row_count, cols=len(SHEET_HEADERS))
+    worksheet.freeze(rows=1)
+    worksheet.format("A1:R1", {
+        "backgroundColor": {"red": 0.137, "green": 0.231, "blue": 0.314},
+        "textFormat": {
+            "bold": True,
+            "foregroundColor": {"red": 1, "green": 1, "blue": 1},
+        },
+        "horizontalAlignment": "CENTER",
+        "verticalAlignment": "MIDDLE",
+        "wrapStrategy": "WRAP",
+    })
+
+
+def append_hackathons(hackathons: list[dict]) -> int:
+    """Refresh the upcoming-events sheet, migrating legacy headers when needed."""
+    sheet_name = os.environ.get("SHEET_NAME", "Hackathons").strip() or "Hackathons"
+    client, sheet_id = _get_client_and_id()
+    worksheet = _get_worksheet(client, sheet_id, sheet_name)
+
+    # Do not suppress read/write errors: Railway must report failed persistence.
+    existing = _read_existing(worksheet)
+    fresh = []
+    rejected = 0
+    for raw in hackathons:
+        event = normalize_event(raw, raw.get("Platform", ""))
+        if not event["Name"] or not event["Registration URL"]:
+            rejected += 1
+            continue
+        if not is_verified_registration(event):
+            rejected += 1
+            continue
+        if not is_upcoming_event(event) or not is_student_suitable(event):
+            rejected += 1
+            continue
+        fresh.append(event)
+
+    if rejected:
+        logger.info("Filtered %d records that were incomplete, expired, untrusted, or unsuitable.", rejected)
+    updated = _merge_events(existing, fresh)
+    _write_sheet(worksheet, updated)
+    logger.info(
+        "Refreshed worksheet %r with %d upcoming events (%d scanned, %d prior upcoming retained).",
+        sheet_name, len(updated), len(fresh), len(existing),
+    )
+    return len(fresh)

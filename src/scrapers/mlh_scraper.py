@@ -7,9 +7,11 @@ import requests
 from bs4 import BeautifulSoup
 import re
 import logging
-from datetime import datetime
+from datetime import datetime, date
+from src.scrapers.common import create_session, image_from_html
 
 logger = logging.getLogger(__name__)
+SESSION = create_session()
 
 HEADERS = {
     "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
@@ -18,10 +20,10 @@ HEADERS = {
 }
 
 # MLH uses season-based URLs; try current and next season
-SEASON_URLS = [
-    "https://mlh.io/seasons/2027/events",
-    "https://mlh.io/seasons/2026/events",
-]
+def _season_urls():
+    """Check the current, previous, and next two MLH season pages."""
+    year = date.today().year
+    return [f"https://mlh.io/seasons/{season}/events" for season in range(year - 1, year + 3)]
 
 
 def _extract_mode(location_text):
@@ -103,15 +105,17 @@ def fetch_hackathons(max_pages=5):
     """
     all_hackathons = []
     seen_links = set()
+    successful_pages = 0
 
-    for url in SEASON_URLS:
+    for url in _season_urls():
         try:
             logger.info(f"Fetching MLH events from: {url}")
-            resp = requests.get(url, headers=HEADERS, timeout=30)
+            resp = SESSION.get(url, headers=HEADERS, timeout=30)
 
             if resp.status_code != 200:
                 logger.warning(f"MLH returned {resp.status_code} for {url}")
                 continue
+            successful_pages += 1
 
             soup = BeautifulSoup(resp.text, "html.parser")
 
@@ -203,6 +207,9 @@ def fetch_hackathons(max_pages=5):
                         "Mode": mode,
                         "Team Eligibility": "Open to Students",
                         "Registration Link": link or url,
+                        "Source URL": url,
+                        "External Source ID": re.sub(r"[^a-zA-Z0-9]+", "-", name).strip("-").lower(),
+                        "Image URL": image_from_html(card, "https://mlh.io"),
                         "Participation Restriction": "Students Only (MLH Season)",
                         "Location": location_display,
                         "Start Date": start_date,
@@ -222,4 +229,6 @@ def fetch_hackathons(max_pages=5):
             logger.error(f"MLH scraper error: {e}", exc_info=True)
 
     logger.info(f"Fetched {len(all_hackathons)} hackathons from MLH.")
+    if successful_pages == 0:
+        raise RuntimeError("No MLH season page could be fetched.")
     return all_hackathons

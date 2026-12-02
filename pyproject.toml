@@ -1,6 +1,3 @@
-[tool.pytest.ini_options]
-testpaths = ["tests"]
-
 [project]
 name = "hack-tracker"
 version = "1.0.0"

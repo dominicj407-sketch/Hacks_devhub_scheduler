@@ -6,8 +6,10 @@ Uses Unstop's public search API to fetch upcoming hackathons.
 import requests
 import logging
 from datetime import datetime
+from src.scrapers.common import create_session, extract_image_url, parse_date as parse_iso_date
 
 logger = logging.getLogger(__name__)
+SESSION = create_session()
 
 BASE_API_URL = "https://unstop.com/api/public/opportunity/search-result"
 
@@ -23,6 +25,8 @@ def _parse_date(date_str):
     """Parse date string from Unstop API into a readable format."""
     if not date_str:
         return "N/A"
+    if isinstance(date_str, (int, float)):
+        return parse_iso_date(date_str)
     try:
         s = str(date_str).strip()
         # Unstop dates can come in multiple formats, including ISO with timezone
@@ -180,6 +184,7 @@ def fetch_hackathons(max_pages=5):
     """
     all_hackathons = []
     page = 1
+    successful_pages = 0
 
     while page <= max_pages:
         params = {
@@ -191,11 +196,12 @@ def fetch_hackathons(max_pages=5):
 
         try:
             logger.info(f"Fetching Unstop page {page}...")
-            response = requests.get(
+            response = SESSION.get(
                 BASE_API_URL, params=params, headers=HEADERS, timeout=30
             )
             response.raise_for_status()
             data = response.json()
+            successful_pages += 1
         except requests.RequestException as e:
             logger.error(f"Failed to fetch Unstop page {page}: {e}")
             break
@@ -223,6 +229,10 @@ def fetch_hackathons(max_pages=5):
                 "Mode": _extract_mode(item),
                 "Team Eligibility": _extract_eligibility(item),
                 "Registration Link": _build_link(item),
+                "Source URL": _build_link(item),
+                "External Source ID": item.get("id", ""),
+                "Image URL": extract_image_url(item, "https://unstop.com"),
+                "Description": item.get("description", item.get("about", "")),
                 "Participation Restriction": item.get("eligibility", "Open to All"),
                 "Location": _extract_location(item),
                 "Start Date": _parse_date(item.get("start_date", "")),
@@ -243,4 +253,6 @@ def fetch_hackathons(max_pages=5):
         page += 1
 
     logger.info(f"Fetched {len(all_hackathons)} hackathons from Unstop.")
+    if successful_pages == 0:
+        raise RuntimeError("Unstop returned no usable API response.")
     return all_hackathons

@@ -9,8 +9,13 @@ import json
 import re
 import logging
 from datetime import datetime
+from src.scrapers.common import (
+    create_session, extract_image_url, image_from_html,
+    parse_date as parse_iso_date, parse_date_range,
+)
 
 logger = logging.getLogger(__name__)
+SESSION = create_session()
 
 DEVPOST_API_URL = "https://devpost.com/api/hackathons"
 
@@ -32,6 +37,8 @@ def _parse_date(date_str):
     """Parse Devpost date strings."""
     if not date_str:
         return "N/A"
+    if isinstance(date_str, (int, float)):
+        return parse_iso_date(date_str)
     try:
         s = _clean_html(str(date_str)).strip()
         if not s:
@@ -44,7 +51,6 @@ def _parse_date(date_str):
             "%Y-%m-%d",
             "%b %d, %Y",
             "%B %d, %Y",
-            "%b %d",
         ):
             try:
                 return datetime.strptime(s, fmt).strftime("%d %b %Y")
@@ -101,6 +107,7 @@ def fetch_hackathons(max_pages=5):
     Returns list of hackathon dicts with standardized fields.
     """
     all_hackathons = []
+    successful_pages = 0
 
     for page in range(1, max_pages + 1):
         params = {
@@ -111,7 +118,7 @@ def fetch_hackathons(max_pages=5):
 
         try:
             logger.info(f"Fetching Devpost page {page}...")
-            resp = requests.get(DEVPOST_API_URL, params=params, headers=HEADERS, timeout=30)
+            resp = SESSION.get(DEVPOST_API_URL, params=params, headers=HEADERS, timeout=30)
             resp.raise_for_status()
             data = resp.json()
         except requests.RequestException as e:
@@ -126,6 +133,7 @@ def fetch_hackathons(max_pages=5):
             break
 
         hackathons_data = data.get("hackathons", [])
+        successful_pages += 1
         if not hackathons_data:
             break
 
@@ -157,10 +165,8 @@ def fetch_hackathons(max_pages=5):
             # Dates — handle "Oct 15 - Nov 09, 2026" format
             date_period = str(item.get("submission_period_dates", ""))
             start_d, end_d = "N/A", "N/A"
-            if " - " in date_period:
-                parts = date_period.split(" - ")
-                start_d = _parse_date(parts[0].strip())
-                end_d = _parse_date(parts[1].strip())
+            if date_period:
+                start_d, end_d = parse_date_range(date_period)
             else:
                 start_d = _parse_date(item.get("start_date", ""))
                 end_d = _parse_date(item.get("end_date", ""))
@@ -174,6 +180,10 @@ def fetch_hackathons(max_pages=5):
                 "Mode": mode,
                 "Team Eligibility": "Check Event Page",
                 "Registration Link": item.get("url", "https://devpost.com/hackathons"),
+                "Source URL": item.get("url", ""),
+                "External Source ID": item.get("id", item.get("slug", "")),
+                "Image URL": extract_image_url(item, "https://devpost.com"),
+                "Description": item.get("tagline", item.get("description", "")),
                 "Participation Restriction": str(eligibility) if eligibility else "Open to All",
                 "Location": location_display,
                 "Start Date": start_d,
@@ -192,17 +202,20 @@ def fetch_hackathons(max_pages=5):
             break
 
     logger.info(f"Fetched {len(all_hackathons)} hackathons from Devpost.")
+    if successful_pages == 0:
+        raise RuntimeError("Devpost API and fallback did not return a usable response.")
     return all_hackathons
 
 
 def _fallback_html(max_pages=3):
     """Fallback: scrape Devpost HTML listing page."""
     hackathons = []
+    successful_pages = 0
 
     for page in range(1, max_pages + 1):
         url = f"https://devpost.com/hackathons?page={page}&status[]=upcoming&status[]=open"
         try:
-            resp = requests.get(url, headers={
+            resp = SESSION.get(url, headers={
                 "User-Agent": HEADERS["User-Agent"],
                 "Accept": "text/html",
             }, timeout=30)
@@ -210,6 +223,8 @@ def _fallback_html(max_pages=3):
         except Exception as e:
             logger.error(f"Devpost HTML fallback page {page} failed: {e}")
             break
+
+        successful_pages += 1
 
         soup = BeautifulSoup(resp.text, "html.parser")
 
@@ -252,6 +267,8 @@ def _fallback_html(max_pages=3):
                 "Mode": "Online",
                 "Team Eligibility": "Check Event Page",
                 "Registration Link": link,
+                "Source URL": link,
+                "Image URL": image_from_html(tile, "https://devpost.com"),
                 "Participation Restriction": "Open to All",
                 "Location": "Online",
                 "Start Date": "Check Event Page",
@@ -261,4 +278,6 @@ def _fallback_html(max_pages=3):
             })
 
     logger.info(f"Fetched {len(hackathons)} hackathons from Devpost (HTML).")
+    if successful_pages == 0:
+        raise RuntimeError("Devpost HTML fallback could not be fetched.")
     return hackathons

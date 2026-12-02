@@ -1,15 +1,24 @@
-"""
-Hack Tracker - Main Entry Point
-Scrapes hackathon data from Unstop, Devfolio, Devpost, MLH & HackerEarth,
-then pushes to Google Sheets with deduplication.
-Designed to run as a scheduled cron job (every 3 days) on Railway.
-"""
+"""Fetch upcoming student hackathons and refresh a Google Sheets tracker."""
+
+from __future__ import annotations
 
 import logging
+import os
 import sys
-from datetime import datetime
+from collections import Counter
+from datetime import datetime, timezone
 
-# Configure logging
+from dotenv import load_dotenv
+
+from src.scrapers.common import (
+    is_student_suitable,
+    is_verified_registration,
+    is_upcoming_event,
+    normalize_event,
+)
+
+load_dotenv()
+
 logging.basicConfig(
     level=logging.INFO,
     format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
@@ -17,94 +26,92 @@ logging.basicConfig(
 )
 logger = logging.getLogger("hack_tracker")
 
+SCRAPERS = (
+    ("Unstop", "src.scrapers.unstop_scraper", "fetch_hackathons"),
+    ("Devfolio", "src.scrapers.devfolio_scraper", "fetch_hackathons"),
+    ("Devpost", "src.scrapers.devpost_scraper", "fetch_hackathons"),
+    ("MLH", "src.scrapers.mlh_scraper", "fetch_hackathons"),
+    ("HackerEarth", "src.scrapers.hackerearth_scraper", "fetch_hackathons"),
+)
 
-def run_scraper():
-    """Main scraping pipeline — scrapes 5 platforms and pushes to Google Sheets."""
-    logger.info("=" * 60)
-    logger.info(f"🚀 Hack Tracker started at {datetime.utcnow().strftime('%d %b %Y %H:%M UTC')}")
-    logger.info("Platforms: Unstop, Devfolio, Devpost, MLH, HackerEarth")
-    logger.info("=" * 60)
 
-    all_hackathons = []
-
-    # --- 1. Scrape Unstop ---
+def run_scraper() -> int:
+    """Run every trusted source, refresh the sheet, and return a cron exit code."""
+    force = os.environ.get("FORCE_SCRAPE_ONCE", "").strip().casefold() in {"1", "true", "yes"}
     try:
-        from src.scrapers.unstop_scraper import fetch_hackathons as fetch_unstop
-        unstop_data = fetch_unstop(max_pages=5)
-        all_hackathons.extend(unstop_data)
-        logger.info(f"✅ Unstop: {len(unstop_data)} hackathons fetched.")
-    except Exception as e:
-        logger.error(f"❌ Unstop scraper failed: {e}", exc_info=True)
+        from src.sheets import should_run_scrape
 
-    # --- 2. Scrape Devfolio ---
+        if not should_run_scrape(force=force):
+            logger.info("Skipping today. The last successful scrape was less than three days ago.")
+            return 0
+    except Exception:
+        logger.exception("Could not check the persisted three-day schedule.")
+        return 1
+
+    now = datetime.now(timezone.utc).replace(microsecond=0)
+    logger.info("Hackathon refresh started at %s", now.isoformat().replace("+00:00", "Z"))
+
+    events = []
+    failures = []
+    rejected = Counter()
+    for platform, module_name, function_name in SCRAPERS:
+        try:
+            module = __import__(module_name, fromlist=[function_name])
+            fetch = getattr(module, function_name)
+            raw_events = fetch()
+        except Exception as error:
+            failures.append(platform)
+            logger.exception("%s scraper failed: %s", platform, error)
+            continue
+
+        accepted = []
+        for raw in raw_events:
+            event = normalize_event(raw, platform)
+            if not event["Name"] or not event["Registration URL"]:
+                rejected["missing name or event URL"] += 1
+                continue
+            if not is_verified_registration(event):
+                rejected["outside trusted platform domains"] += 1
+                continue
+            if not is_upcoming_event(event):
+                rejected["not verifiably upcoming or deadline passed"] += 1
+                continue
+            if not is_student_suitable(event):
+                rejected["published rules exclude undergraduates"] += 1
+                continue
+            accepted.append(event)
+        events.extend(accepted)
+        logger.info("%s: %d upcoming events accepted from %d listings.", platform, len(accepted), len(raw_events))
+
+    if rejected:
+        for reason, count in rejected.items():
+            logger.info("Filtered %d listings: %s.", count, reason)
+    counts = Counter(event.get("Platform", "Unknown") for event in events)
+    logger.info("Accepted %d events: %s", len(events), dict(counts))
+
+    if len(failures) == len(SCRAPERS):
+        logger.error("Every source failed. The sheet was not refreshed.")
+        return 1
+
     try:
-        from src.scrapers.devfolio_scraper import fetch_hackathons as fetch_devfolio
-        devfolio_data = fetch_devfolio(max_pages=5)
-        all_hackathons.extend(devfolio_data)
-        logger.info(f"✅ Devfolio: {len(devfolio_data)} hackathons fetched.")
-    except Exception as e:
-        logger.error(f"❌ Devfolio scraper failed: {e}", exc_info=True)
+        from src.sheets import append_hackathons, mark_scrape_successful
 
-    # --- 3. Scrape Devpost ---
+        append_hackathons(events)
+    except Exception:
+        logger.exception("Google Sheets refresh failed.")
+        return 1
+
+    if failures:
+        logger.error("Sheet refreshed from available sources; failed sources: %s", ", ".join(failures))
+        return 1
     try:
-        from src.scrapers.devpost_scraper import fetch_hackathons as fetch_devpost
-        devpost_data = fetch_devpost(max_pages=5)
-        all_hackathons.extend(devpost_data)
-        logger.info(f"✅ Devpost: {len(devpost_data)} hackathons fetched.")
-    except Exception as e:
-        logger.error(f"❌ Devpost scraper failed: {e}", exc_info=True)
-
-    # --- 4. Scrape MLH ---
-    try:
-        from src.scrapers.mlh_scraper import fetch_hackathons as fetch_mlh
-        mlh_data = fetch_mlh(max_pages=5)
-        all_hackathons.extend(mlh_data)
-        logger.info(f"✅ MLH: {len(mlh_data)} hackathons fetched.")
-    except Exception as e:
-        logger.error(f"❌ MLH scraper failed: {e}", exc_info=True)
-
-    # --- 5. Scrape HackerEarth ---
-    try:
-        from src.scrapers.hackerearth_scraper import fetch_hackathons as fetch_hackerearth
-        he_data = fetch_hackerearth(max_pages=5)
-        all_hackathons.extend(he_data)
-        logger.info(f"✅ HackerEarth: {len(he_data)} hackathons fetched.")
-    except Exception as e:
-        logger.error(f"❌ HackerEarth scraper failed: {e}", exc_info=True)
-
-    # --- Summary ---
-    logger.info("=" * 60)
-    logger.info(f"📊 Total hackathons scraped: {len(all_hackathons)}")
-
-    # Breakdown by platform
-    from collections import Counter
-    platform_counts = Counter(h.get("Platform", "Unknown") for h in all_hackathons)
-    for platform, count in platform_counts.items():
-        logger.info(f"   {platform}: {count}")
-    logger.info("=" * 60)
-
-    if not all_hackathons:
-        logger.warning("⚠️  No hackathons were scraped from any platform. Exiting.")
-        return
-
-    # --- Push to Google Sheets ---
-    try:
-        from src.sheets import append_hackathons
-        new_count = append_hackathons(all_hackathons)
-        logger.info(f"✅ Google Sheets: {new_count} NEW hackathons added (duplicates skipped).")
-    except Exception as e:
-        logger.error(f"❌ Google Sheets update failed: {e}", exc_info=True)
-        # Print data to stdout as fallback
-        logger.info("\n📋 Scraped data (fallback output — first 10):")
-        for h in all_hackathons[:10]:
-            logger.info("-" * 40)
-            for k, v in h.items():
-                logger.info(f"  {k}: {v}")
-
-    logger.info("=" * 60)
-    logger.info("✅ Hack Tracker run complete.")
-    logger.info("=" * 60)
+        mark_scrape_successful()
+    except Exception:
+        logger.exception("Could not persist the successful scrape timestamp.")
+        return 1
+    logger.info("Hackathon refresh completed.")
+    return 0
 
 
 if __name__ == "__main__":
-    run_scraper()
+    raise SystemExit(run_scraper())

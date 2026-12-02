@@ -1,163 +1,79 @@
-# 🚀 Hack Tracker — Automated Hackathon Scraper for Engineering Students
+# Hackathon Tracker
 
-Automatically scrapes **upcoming hackathon data** from **5 trusted platforms**, deduplicates entries, and appends them to a **Google Sheet** — deployed globally on **Railway** with a cron schedule (**every 3 days**).
+Collects upcoming hackathons for undergraduate engineering students and refreshes a Google Sheet. The scheduled sources are Unstop, Devfolio, Devpost, Major League Hacking (MLH), and HackerEarth. Each is an established event platform with a first-party API or listing page.
 
-## 🌐 Platforms Scraped
+## What gets added
 
-| # | Platform | Method | Typical Count |
-|---|----------|--------|---------------|
-| 1 | **Unstop** | REST API | ~50 |
-| 2 | **Devfolio** | HTML + SSR Data | Variable |
-| 3 | **Devpost** | JSON API | ~10–30 |
-| 4 | **MLH** | HTML Scraping | ~50 |
-| 5 | **HackerEarth** | Chrome Extension API | ~5–15 |
+The `Hackathons` worksheet uses this import schema:
 
-## 📊 Data Collected
+| Column | Meaning |
+| --- | --- |
+| Name | Published event name |
+| Registration URL | First-party event or registration page |
+| Start Date | Event start date, `YYYY-MM-DD` |
+| End Date | Event end date, `YYYY-MM-DD` |
+| Registration Deadline | Last known registration date, `YYYY-MM-DD` |
+| Description | Event summary when provided by its source |
+| Location | Published location or online mode |
+| Mode | Online, in-person, or hybrid when known |
+| Domains | Themes or event tracks |
+| Organizer | Event organizer when provided by its source |
+| Eligibility | Published participant restrictions |
+| Team Size | Team size when provided by the source |
+| Prize Details | Prize pool or prize summary |
+| Source URL | First-party event page |
+| External Source ID | Source event ID or stable event slug |
+| Image URL | Public event banner, cover, or thumbnail URL |
+| Platform | Source platform |
+| Scraped At | UTC timestamp of the latest source update |
 
-| Field | Description |
-|-------|-------------|
-| Hackathon Name | Name of the hackathon |
-| Platform | Source (Unstop / Devfolio / Devpost / MLH / HackerEarth) |
-| Theme / Category | Hackathon theme or tracks |
-| Organizer | Organization hosting the event |
-| Prize Pool | Total prize amount (₹ / $) |
-| **Mode** | **Online / Offline / In-Person / Hybrid** |
-| Team Eligibility | Team size requirements |
-| Registration Link | Direct link to register |
-| Participation Restriction | Who can participate |
-| Location | City or "Online" |
-| Start Date | Event start date |
-| End Date | Event end date |
-| Registration Deadline | Last date to register |
-| Scraped At | Timestamp of data collection |
+The first four headers are required. Dates use ISO format when the source provides enough information to parse them. An event without a verifiable start date is omitted because the job cannot confirm that it is upcoming. No image is invented when a source has none; its `Image URL` cell stays blank.
 
----
+## Upcoming-event and duplicate rules
 
-## 🛠️ Setup Instructions
+- The event must have a name, an event-specific registration URL verified either on a trusted platform or from that platform's published event listing, and a parseable future start date.
+- Events with an expired registration deadline, a past end date, or a published rule excluding undergraduate students are omitted.
+- Duplicate links, source IDs, and matching event names with the same start date and location are merged. Fresh non-empty fields update the stored row.
+- Existing upcoming events are retained when one platform temporarily fails. Expired events are removed during the next successful sheet refresh.
+- Sheet values are written as raw text. This avoids interpreting scraped text as a spreadsheet formula.
 
-### Step 1: Create a Google Cloud Service Account
+The schedule guard is stored in a separate `_Scheduler` worksheet. It records the last successful complete scrape and avoids scraping again until 72 hours have passed. Railway runs the short guard once daily at 08:00 UTC. A partial run still updates available event data, logs the failed source, and exits with an error so Railway reports the failure and retries the next day. If every source fails, the event worksheet is left untouched.
 
-1. Go to [Google Cloud Console](https://console.cloud.google.com/)
-2. Create a new project (or select existing)
-3. Enable **Google Sheets API** and **Google Drive API**:
-   - APIs & Services → Library → Search & Enable both
-4. Create a **Service Account**:
-   - APIs & Services → Credentials → Create Credentials → Service Account
-   - Name it `hack-tracker-bot` → Done
-5. Create a JSON key:
-   - Click the service account → Keys tab → Add Key → JSON
-   - Download the JSON file
+The Google Sheet is the persistent scheduled output. To use an Excel workbook, import the first `Hackathons` tab from `hackathons_import_template.xlsx`, or download the populated Google Sheet as Microsoft Excel (`.xlsx`).
 
-### Step 2: Create & Share a Google Sheet
+## Run locally
 
-1. Create a new Google Sheet at [sheets.google.com](https://sheets.google.com)
-2. Copy the **Sheet ID** from the URL:
-   ```
-   https://docs.google.com/spreadsheets/d/YOUR_SHEET_ID_HERE/edit
-   ```
-3. **Share the sheet** with your service account email:
-   - Email looks like: `hack-tracker-bot@your-project.iam.gserviceaccount.com`
-   - Give **Editor** access
-
-### Step 3: Deploy to Railway (Global Cloud)
-
-1. **Push to GitHub:**
-   ```bash
-   cd Hack_Tracker
-   git init
-   git add .
-   git commit -m "Hack Tracker: 5-platform hackathon scraper"
-   git remote add origin https://github.com/YOUR_USERNAME/Hack_Tracker.git
-   git push -u origin main
-   ```
-
-2. **Deploy on Railway:**
-   - Go to [railway.com](https://railway.com) → New Project → Deploy from GitHub
-   - Select your `Hack_Tracker` repository
-
-3. **Set Environment Variables** on Railway dashboard → Variables:
-
-   | Variable | Value |
-   |----------|-------|
-   | `GOOGLE_SHEET_ID` | Your Sheet ID from Step 2 |
-   | `GOOGLE_CREDENTIALS_JSON` | Entire service account JSON as single line* |
-   | `SHEET_NAME` | `Hackathons` (optional) |
-
-   > *Convert JSON to single line:*
-   > ```bash
-   > cat credentials.json | python -c "import sys,json; print(json.dumps(json.load(sys.stdin)))"
-   > ```
-
-### Step 4: Verify Cron Schedule
-
-The `railway.json` configures:
-```json
-{ "deploy": { "cronSchedule": "0 8 */3 * *" } }
-```
-This runs **every 3 days at 8:00 AM UTC**. Container spins up → scrapes → appends to sheet → shuts down.
-
----
-
-## 🏃 Run Locally (Testing)
+1. Create a Google Cloud service account and enable the Google Sheets API and Google Drive API.
+2. Share the target spreadsheet with the service account email as an editor.
+3. Copy `.env.example` to `.env` and set `GOOGLE_SHEET_ID` plus `GOOGLE_CREDENTIALS_JSON`. `GOOGLE_CREDENTIALS_FILE` may be used instead of the JSON environment variable.
+4. Install and run:
 
 ```bash
-python -m venv venv
-source venv/bin/activate  # Windows: venv\Scripts\activate
+python -m venv .venv
+# Windows PowerShell: .venv\Scripts\Activate.ps1
+# macOS or Linux: source .venv/bin/activate
 pip install -r requirements.txt
-
-export GOOGLE_SHEET_ID="your_sheet_id"
-export GOOGLE_CREDENTIALS_JSON='{"type":"service_account",...}'
-
 python main.py
 ```
 
----
+Set `FORCE_SCRAPE_ONCE=true` to bypass the 72-hour interval for one run. Reset it to `false` afterward.
 
-## 📁 Project Structure
+## Railway deployment
 
-```
-Hack_Tracker/
-├── main.py                          # Entry point — orchestrates all 5 scrapers
-├── src/
-│   ├── sheets.py                    # Google Sheets (auth + append + dedup)
-│   └── scrapers/
-│       ├── unstop_scraper.py        # Unstop API scraper
-│       ├── devfolio_scraper.py      # Devfolio HTML/SSR scraper
-│       ├── devpost_scraper.py       # Devpost JSON API scraper
-│       ├── mlh_scraper.py           # MLH season events scraper
-│       └── hackerearth_scraper.py   # HackerEarth chrome-ext API
-├── Dockerfile
-├── railway.json                     # Railway cron config (every 3 days)
-├── requirements.txt
-└── README.md
-```
+Deploy this repository as a Railway cron service. `railway.json` builds the Docker image and starts `python main.py`. Add these variables in Railway:
 
-## 🔒 Deduplication
+| Variable | Value |
+| --- | --- |
+| `GOOGLE_SHEET_ID` | ID from the Google Sheets URL |
+| `GOOGLE_CREDENTIALS_JSON` | Service account JSON on one line |
+| `SHEET_NAME` | Optional worksheet name, default `Hackathons` |
 
-Every run checks for duplicates before appending:
-- **By Registration Link** (primary key)
-- **By Hackathon Name** (secondary key)
-- Prevents re-adding the same hackathon across runs
+Railway runs the guard at 08:00 UTC daily. The Google Sheet state ensures the actual full scrape runs no more often than once per 72 hours. The schedule is UTC and Railway requires the process to exit when each run finishes.
 
-## ⚙️ Architecture
+## Source and data limitations
 
-```
-┌──────────────┐     ┌──────────────┐     ┌──────────────────────┐
-│   Railway     │────▶│  main.py     │────▶│   Google Sheets      │
-│   Cron Job    │     │  (Pipeline)  │     │   (Append + Dedup)   │
-│   Every 3 days│     └──────┬───────┘     └──────────────────────┘
-└──────────────┘             │
-              ┌──────────────┼──────────────┐
-              │              │              │
-      ┌───────▼──┐  ┌───────▼──┐  ┌───────▼────┐
-      │  Unstop  │  │ Devfolio │  │  Devpost   │
-      └──────────┘  └──────────┘  └────────────┘
-              │              │
-      ┌───────▼──┐  ┌───────▼──────┐
-      │   MLH    │  │ HackerEarth  │
-      └──────────┘  └──────────────┘
-```
+Sources can change their public APIs and page markup. A missing field remains blank, and events with unknown dates are excluded rather than guessed. Images are recorded as publicly accessible image URLs; this job does not copy image files into Google Drive. If all sources are temporarily unavailable, Railway records a failed run and the next daily guard retries.
 
-## 📄 License
+## License
 
-MIT License — free to use and modify.
+MIT. See `LICENSE`.

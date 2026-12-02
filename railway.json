@@ -5,7 +5,7 @@
   },
   "deploy": {
     "startCommand": "python main.py",
-    "cronSchedule": "0 8 */3 * *",
+    "cronSchedule": "0 8 * * *",
     "restartPolicyType": "NEVER",
     "healthcheckPath": null,
     "sleepApplication": false,

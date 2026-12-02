@@ -9,8 +9,13 @@ from bs4 import BeautifulSoup
 import re
 import logging
 from datetime import datetime
+from src.scrapers.common import (
+    create_session, extract_image_url, image_from_html,
+    parse_date as parse_iso_date,
+)
 
 logger = logging.getLogger(__name__)
+SESSION = create_session()
 
 # The chrome-extension endpoint returns JSON without auth
 HACKEREARTH_API_URL = "https://www.hackerearth.com/chrome-extension/events/"
@@ -28,6 +33,8 @@ def _parse_date(date_str):
     """Parse HackerEarth date strings."""
     if not date_str:
         return "N/A"
+    if isinstance(date_str, (int, float)):
+        return parse_iso_date(date_str)
     try:
         s = str(date_str).strip()
         for fmt in (
@@ -65,8 +72,7 @@ def _is_hackathon(event):
     event_type = str(event.get("event_type", "")).lower()
 
     # Include hackathons and coding challenges relevant to engineering students
-    hackathon_keywords = ["hackathon", "hack", "buildathon", "codeathon", "ideathon",
-                          "challenge", "sprint", "competition"]
+    hackathon_keywords = ["hackathon", "buildathon", "codeathon", "ideathon"]
     # Exclude hiring/recruitment events
     exclude_keywords = ["hiring", "recruit", "placement", "interview", "internship drive"]
 
@@ -79,11 +85,10 @@ def _is_hackathon(event):
     if "hackathon" in event_type or "hackathon" in url:
         return True
 
-    for kw in hackathon_keywords:
-        if kw in title:
-            return True
+    if re.search(r"\bhack\b", title) or any(kw in title for kw in hackathon_keywords):
+        return True
 
-    return True  # Default to including if not explicitly excluded
+    return False  # Unknown event types are not assumed to be hackathons.
 
 
 def _fetch_from_api():
@@ -92,15 +97,15 @@ def _fetch_from_api():
 
     try:
         logger.info("Fetching HackerEarth events from chrome-extension API...")
-        resp = requests.get(HACKEREARTH_API_URL, headers=HEADERS, timeout=30)
+        resp = SESSION.get(HACKEREARTH_API_URL, headers=HEADERS, timeout=30)
         resp.raise_for_status()
         data = resp.json()
     except requests.RequestException as e:
         logger.warning(f"HackerEarth API request failed: {e}")
-        return hackathons
-    except ValueError:
+        raise RuntimeError("HackerEarth API request failed") from e
+    except ValueError as e:
         logger.warning("HackerEarth API returned invalid JSON")
-        return hackathons
+        raise RuntimeError("HackerEarth API returned invalid JSON") from e
 
     # The API may return {"response": "SUCCESS", "events": [...]} or just a list
     events = []
@@ -142,6 +147,10 @@ def _fetch_from_api():
             "Mode": mode,
             "Team Eligibility": "Open to All",
             "Registration Link": url or HACKEREARTH_CHALLENGES_URL,
+            "Source URL": url,
+            "External Source ID": event.get("id", event.get("slug", "")),
+            "Image URL": extract_image_url(event, "https://www.hackerearth.com"),
+            "Description": event.get("description", event.get("tagline", "")),
             "Participation Restriction": "Open to All",
             "Location": location_display,
             "Start Date": _parse_date(event.get("start_tz", event.get("start_time", ""))),
@@ -159,14 +168,14 @@ def _fetch_from_html():
 
     try:
         logger.info("Fetching HackerEarth challenges page (HTML fallback)...")
-        resp = requests.get(HACKEREARTH_CHALLENGES_URL, headers={
+        resp = SESSION.get(HACKEREARTH_CHALLENGES_URL, headers={
             "User-Agent": HEADERS["User-Agent"],
             "Accept": "text/html",
         }, timeout=30)
         resp.raise_for_status()
     except Exception as e:
         logger.error(f"HackerEarth HTML fetch failed: {e}")
-        return hackathons
+        raise RuntimeError("HackerEarth HTML fallback failed") from e
 
     soup = BeautifulSoup(resp.text, "html.parser")
 
@@ -210,6 +219,8 @@ def _fetch_from_html():
                 "Mode": "Online",
                 "Team Eligibility": "Open to All",
                 "Registration Link": link,
+                "Source URL": link,
+                "Image URL": image_from_html(card, "https://www.hackerearth.com"),
                 "Participation Restriction": "Open to All",
                 "Location": "Online",
                 "Start Date": "Check Event Page",
@@ -229,12 +240,23 @@ def fetch_hackathons(max_pages=5):
     Fetch upcoming hackathons from HackerEarth.
     Returns list of hackathon dicts with standardized fields.
     """
-    # Try API first
-    hackathons = _fetch_from_api()
-
-    # If API returned nothing, try HTML
-    if not hackathons:
-        hackathons = _fetch_from_html()
+    api_error = None
+    try:
+        hackathons = _fetch_from_api()
+    except Exception as error:
+        api_error = error
+        logger.warning("Falling back to HackerEarth HTML after API error: %s", error)
+        try:
+            hackathons = _fetch_from_html()
+        except Exception as html_error:
+            raise RuntimeError("HackerEarth API and HTML fallback both failed") from html_error
+    else:
+        if not hackathons:
+            try:
+                hackathons = _fetch_from_html()
+            except Exception:
+                logger.warning("HackerEarth API responded but the HTML fallback failed.", exc_info=True)
+                # A successful API response is still a usable empty result.
 
     logger.info(f"Fetched {len(hackathons)} hackathons from HackerEarth.")
     return hackathons

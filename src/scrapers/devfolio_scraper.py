@@ -10,8 +10,10 @@ import json
 import re
 import logging
 from datetime import datetime
+from src.scrapers.common import create_session, extract_image_url, image_from_html
 
 logger = logging.getLogger(__name__)
+SESSION = create_session()
 
 HEADERS = {
     "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
@@ -108,7 +110,7 @@ def _extract_from_next_data(html_text):
 
         name = item.get("name", item.get("title", "N/A"))
         slug = item.get("slug", item.get("hackathon_slug", ""))
-        reg_link = f"https://devfolio.co/hackathons/{slug}" if slug else DEVFOLIO_URL
+        reg_link = f"https://devfolio.co/hackathons/{slug}" if slug else "https://devfolio.co/hackathons"
 
         # Extract themes
         themes = item.get("themes", []) or item.get("tags", [])
@@ -158,6 +160,10 @@ def _extract_from_next_data(html_text):
             "Mode": mode,
             "Team Eligibility": team,
             "Registration Link": reg_link,
+            "Source URL": reg_link,
+            "External Source ID": item.get("id", slug),
+            "Image URL": extract_image_url(item, "https://devfolio.co"),
+            "Description": item.get("description", item.get("about", "")),
             "Participation Restriction": item.get("eligibility", "Open to All"),
             "Location": location,
             "Start Date": _parse_timestamp(item.get("starts_at", item.get("start_date", ""))),
@@ -218,6 +224,9 @@ def _extract_from_html_cards(html_text):
             "Mode": "Online",
             "Team Eligibility": "Check Event Page",
             "Registration Link": link,
+            "Source URL": link,
+            "External Source ID": slug,
+            "Image URL": image_from_html(card, "https://devfolio.co"),
             "Participation Restriction": "Open to All",
             "Location": "Online",
             "Start Date": "Check Event Page",
@@ -238,12 +247,14 @@ def fetch_hackathons(max_pages=5):
     """
     all_hackathons = []
     seen_links = set()
+    successful_pages = 0
 
     for page_url in DEVFOLIO_URLS:
         try:
             logger.info(f"Fetching Devfolio page: {page_url}")
-            resp = requests.get(page_url, headers=HEADERS, timeout=30)
+            resp = SESSION.get(page_url, headers=HEADERS, timeout=30)
             resp.raise_for_status()
+            successful_pages += 1
             html = resp.text
 
             # Method 1: Try __NEXT_DATA__
@@ -259,7 +270,7 @@ def fetch_hackathons(max_pages=5):
             # Deduplicate across pages
             for h in page_hackathons:
                 link = h.get("Registration Link", "")
-                if link not in seen_links:
+                if link and link not in seen_links:
                     seen_links.add(link)
                     all_hackathons.append(h)
 
@@ -269,4 +280,6 @@ def fetch_hackathons(max_pages=5):
             logger.error(f"Devfolio scraper error on {page_url}: {e}", exc_info=True)
 
     logger.info(f"Total Devfolio hackathons: {len(all_hackathons)}")
+    if successful_pages == 0:
+        raise RuntimeError("Devfolio listing pages could not be fetched.")
     return all_hackathons
