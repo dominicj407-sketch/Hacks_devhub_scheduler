@@ -5,11 +5,11 @@ import { defineRailway, github, project, service } from "railway/iac";
 export const partial = "Hacks_devhub_scheduler";
 export default defineRailway(() => {
   const Hacks_devhub_scheduler = service("Hacks_devhub_scheduler", {
-    // cronSchedule from CaC: "0 8 * * *"
+    // cronSchedule from CaC: "30 11 * * *" (17:00 Asia/Kolkata)
     source: github("dominicj407-sketch/Hacks_devhub_scheduler", { branch: "codex/upgrade-hackathon-scraper", checkSuites: false }),
     build: { buildEnvironment: "V3", builder: "DOCKERFILE", dockerfilePath: "Dockerfile" },
     start: "python main.py",
-    deploy: { cronSchedule: "0 8 * * *", restartPolicyType: "NEVER", sleepApplication: false },
+    deploy: { cronSchedule: "30 11 * * *", restartPolicyType: "NEVER", sleepApplication: false },
     replicas: { "sfo": 1 },
     networking: { privateNetworkEndpoint: "hacksdevhubscheduler" },
   });

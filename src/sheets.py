@@ -73,8 +73,8 @@ def _get_client_and_id():
     return gspread.authorize(credentials), sheet_id
 
 
-def should_run_scrape(force: bool = False, interval_days: int = 3) -> bool:
-    """Use persistent sheet metadata to enforce a rolling 72-hour interval."""
+def should_run_scrape(force: bool = False, interval_days: int = 1) -> bool:
+    """Use persistent sheet metadata to enforce a 24-hour minimum interval."""
     if force:
         logger.info("Scrape interval bypassed by FORCE_SCRAPE_ONCE.")
         return True
