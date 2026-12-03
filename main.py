@@ -51,7 +51,7 @@ def run_scraper() -> int:
                 logger.exception("Daily cleanup of expired or placeholder events failed.")
                 return 1
             logger.info(
-                "Skipping the full scrape because the previous successful run was less than 24 hours ago; "
+                "Skipping the full scrape because the previous successful run was less than 23 hours ago; "
                 "expired and placeholder rows were cleaned up."
             )
             return 0

@@ -38,7 +38,7 @@ The first four headers are required. Dates use ISO format when the source provid
 - Existing upcoming events are retained when one platform temporarily fails. Expired and obvious test/sample listings are removed during the daily sheet cleanup.
 - Sheet values are written as raw text. This avoids interpreting scraped text as a spreadsheet formula.
 
-The schedule guard is stored in a separate `_Scheduler` worksheet. It records the last successful complete scrape and enforces a 24-hour minimum between full scrapes. Railway runs the job daily at 17:00 Asia/Kolkata (11:30 UTC). If a run is skipped because a successful scrape happened less than 24 hours earlier, the job still removes expired events and placeholder listings from the sheet. A partial run updates available event data, logs the failed source, and exits with an error so Railway reports the failure and retries the next day. If every source fails, the event worksheet is left untouched.
+The schedule guard is stored in a separate `_Scheduler` worksheet. It records the last successful complete scrape and enforces a 23-hour minimum between full scrapes, leaving a small margin for the once-daily launch time. Railway runs the job daily at 17:00 Asia/Kolkata (11:30 UTC). If a run is skipped because a successful scrape happened less than 23 hours earlier, the job still removes expired events and placeholder listings from the sheet. A partial run updates available event data, logs the failed source, and exits with an error so Railway reports the failure and retries the next day. If every source fails, the event worksheet is left untouched.
 
 The Google Sheet is the persistent scheduled output. To use an Excel workbook, import the first `Hackathons` tab from `hackathons_import_template.xlsx`, or download the populated Google Sheet as Microsoft Excel (`.xlsx`).
 
@@ -57,7 +57,7 @@ pip install -r requirements.txt
 python main.py
 ```
 
-Set `FORCE_SCRAPE_ONCE=true` to bypass the 24-hour interval for one run. Reset it to `false` afterward.
+Set `FORCE_SCRAPE_ONCE=true` to bypass the 23-hour interval for one run. Reset it to `false` afterward.
 
 ## Railway deployment
 
@@ -69,7 +69,7 @@ Deploy this repository as a Railway cron service. `.railway/railway.ts` configur
 | `GOOGLE_CREDENTIALS_JSON` | Service account JSON on one line |
 | `SHEET_NAME` | Optional worksheet name, default `Hackathons` |
 
-Railway runs the script daily at 17:00 Asia/Kolkata (11:30 UTC). The Google Sheet state prevents duplicate full scrapes within 24 hours. A skipped run only cleans expired and placeholder rows. The Railway schedule is configured in UTC, and Railway requires the process to exit when each run finishes.
+Railway runs the script daily at 17:00 Asia/Kolkata (11:30 UTC). The Google Sheet state prevents duplicate full scrapes within 23 hours, leaving enough margin for each daily run. A skipped run only cleans expired and placeholder rows. The Railway schedule is configured in UTC, and Railway requires the process to exit when each run finishes.
 
 ## Source and data limitations
 
