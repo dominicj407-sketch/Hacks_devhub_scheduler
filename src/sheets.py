@@ -73,7 +73,7 @@ def _get_client_and_id():
     return gspread.authorize(credentials), sheet_id
 
 
-def should_run_scrape(force: bool = False, interval_hours: int = 23) -> bool:
+def should_run_scrape(force: bool = False, interval_hours: int = 12) -> bool:
     """Use persistent sheet metadata to enforce a minimum gap between scrapes."""
     if force:
         logger.info("Scrape interval bypassed by FORCE_SCRAPE_ONCE.")
