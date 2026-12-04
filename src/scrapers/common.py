@@ -70,9 +70,6 @@ TRUSTED_DOMAINS = (
     "unstop.com",
     "devfolio.co",
     "devpost.com",
-    "mlh.io",
-    "mlh.com",
-    "hackerearth.com",
 )
 
 PLACEHOLDERS = {
@@ -84,8 +81,8 @@ PLACEHOLDER_EVENT_PREFIXES = {"test", "sample", "demo", "example", "dummy", "pla
 
 IMAGE_KEYS = (
     "cover_image_url", "cover_image", "banner_image_url", "banner_image",
-    "thumbnail_url", "thumbnail", "image_url", "image", "logo_url", "logo",
-    "cover", "banner",
+    "featured_cover_img_v2", "featured_cover_img", "thumbnail_url", "thumbnail",
+    "thumb", "image_url", "image", "logo_url", "logo", "cover", "banner",
 )
 
 
@@ -239,7 +236,12 @@ def is_trusted_event_url(value) -> bool:
         "/events/", "/seasons", "/seasons/current/events",
     }
     if path in listing_paths:
-        return host.endswith(".devpost.com") and host not in {"www.devpost.com", "api.devpost.com"}
+        if host.endswith(".devpost.com") and host not in {"www.devpost.com", "api.devpost.com"}:
+            return True
+        # Each Devfolio event is hosted at its own official *.devfolio.co root URL.
+        if host.endswith(".devfolio.co") and host not in {"www.devfolio.co"}:
+            return True
+        return False
     return True
 
 

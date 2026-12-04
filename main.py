@@ -29,10 +29,8 @@ logger = logging.getLogger("hack_tracker")
 
 SCRAPERS = (
     ("Unstop", "src.scrapers.unstop_scraper", "fetch_hackathons"),
-    ("Devfolio", "src.scrapers.devfolio_scraper", "fetch_hackathons"),
     ("Devpost", "src.scrapers.devpost_scraper", "fetch_hackathons"),
-    ("MLH", "src.scrapers.mlh_scraper", "fetch_hackathons"),
-    ("HackerEarth", "src.scrapers.hackerearth_scraper", "fetch_hackathons"),
+    ("Devfolio", "src.scrapers.devfolio_scraper", "fetch_hackathons"),
 )
 
 

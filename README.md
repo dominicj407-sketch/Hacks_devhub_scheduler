@@ -1,6 +1,6 @@
 # Hackathon Tracker
 
-Collects upcoming hackathons for undergraduate engineering students and refreshes a Google Sheet. The scheduled sources are Unstop, Devfolio, Devpost, Major League Hacking (MLH), and HackerEarth. Each is an established event platform with a first-party API or listing page.
+Collects upcoming hackathons for undergraduate engineering students and refreshes a Google Sheet. The scheduled sources are Unstop, Devpost, and Devfolio. Each is an established event platform with a first-party API or listing page.
 
 ## What gets added
 

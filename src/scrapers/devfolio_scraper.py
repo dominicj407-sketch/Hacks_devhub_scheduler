@@ -1,285 +1,211 @@
-"""
-Devfolio hackathon scraper.
-Scrapes Devfolio's hackathon listing page by parsing the HTML/SSR data.
-Falls back to parsing the __NEXT_DATA__ JSON or raw HTML cards.
-"""
+"""Fetch open and upcoming hackathons from Devfolio's official explorer."""
+
+from __future__ import annotations
+
+import json
+import logging
+from datetime import datetime, timezone
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import requests
 from bs4 import BeautifulSoup
-import json
-import re
-import logging
-from datetime import datetime
-from src.scrapers.common import create_session, extract_image_url, image_from_html
+
+from src.scrapers.common import (
+    create_session,
+    extract_image_url,
+    image_from_html,
+    parse_date,
+)
 
 logger = logging.getLogger(__name__)
 SESSION = create_session()
 
+DEVFOLIO_EXPLORE_URL = "https://devfolio.co/explore"
 HEADERS = {
     "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
-                  "(KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
+    "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
     "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
     "Accept-Language": "en-US,en;q=0.9",
 }
 
-DEVFOLIO_URLS = [
-    "https://devfolio.co/hackathons/open",
-    "https://devfolio.co/hackathons/upcoming",
-]
 
-
-def _parse_timestamp(ts):
-    """Parse ISO timestamp or Unix timestamp to readable format."""
-    if not ts:
-        return "N/A"
+def _parse_timestamp(value, event_timezone: str = "UTC") -> str:
+    """Convert Devfolio timestamps to ISO dates in each event's local timezone."""
+    if value in (None, ""):
+        return ""
     try:
-        if isinstance(ts, (int, float)):
-            # Handle seconds or milliseconds
-            if ts > 1e12:
-                ts = ts / 1000
-            return datetime.utcfromtimestamp(ts).strftime("%d %b %Y")
-        if isinstance(ts, str):
-            for fmt in (
-                "%Y-%m-%dT%H:%M:%S.%fZ",
-                "%Y-%m-%dT%H:%M:%SZ",
-                "%Y-%m-%dT%H:%M:%S%z",
-                "%Y-%m-%dT%H:%M:%S.%f%z",
-                "%Y-%m-%d",
-            ):
-                try:
-                    return datetime.strptime(ts, fmt).strftime("%d %b %Y")
-                except ValueError:
-                    continue
-            # Try stripping timezone
-            clean = ts.split("+")[0].split("Z")[0].strip()
-            for fmt in ("%Y-%m-%dT%H:%M:%S", "%Y-%m-%dT%H:%M:%S.%f"):
-                try:
-                    return datetime.strptime(clean, fmt).strftime("%d %b %Y")
-                except ValueError:
-                    continue
-        return str(ts)
-    except Exception:
-        return str(ts)
+        local_zone = ZoneInfo(str(event_timezone))
+    except (ZoneInfoNotFoundError, ValueError, TypeError):
+        local_zone = timezone.utc
 
-
-def _extract_from_next_data(html_text):
-    """Try to extract hackathon data from Next.js __NEXT_DATA__ JSON."""
-    hackathons = []
-
-    soup = BeautifulSoup(html_text, "html.parser")
-    script_tag = soup.find("script", id="__NEXT_DATA__")
-
-    if not script_tag or not script_tag.string:
-        return hackathons
-
-    try:
-        next_data = json.loads(script_tag.string)
-    except json.JSONDecodeError:
-        logger.warning("Failed to parse __NEXT_DATA__ JSON")
-        return hackathons
-
-    # Navigate Next.js data structure - try multiple paths
-    props = next_data.get("props", {}).get("pageProps", {})
-
-    items = (
-        props.get("hackathons", [])
-        or props.get("results", [])
-        or props.get("data", [])
-        or props.get("initialData", {}).get("hackathons", [])
-        or props.get("exploreData", {}).get("hackathons", [])
-    )
-
-    # Also check for dehydrated query data (React Query / TanStack)
-    if not items:
-        dehydrated = props.get("dehydratedState", {})
-        queries = dehydrated.get("queries", [])
-        for q in queries:
-            state_data = q.get("state", {}).get("data", {})
-            if isinstance(state_data, dict):
-                possible = state_data.get("hackathons", state_data.get("results", []))
-                if possible:
-                    items = possible
-                    break
-            elif isinstance(state_data, list):
-                items = state_data
-                break
-
-    for item in items:
-        if not isinstance(item, dict):
-            continue
-
-        name = item.get("name", item.get("title", "N/A"))
-        slug = item.get("slug", item.get("hackathon_slug", ""))
-        reg_link = f"https://devfolio.co/hackathons/{slug}" if slug else "https://devfolio.co/hackathons"
-
-        # Extract themes
-        themes = item.get("themes", []) or item.get("tags", [])
-        if isinstance(themes, list):
-            theme_str = ", ".join(
-                t.get("name", str(t)) if isinstance(t, dict) else str(t)
-                for t in themes
-            )
-        else:
-            theme_str = str(themes) if themes else "Open Theme"
-
-        # Extract prize
-        prize_amount = item.get("prize_amount", item.get("total_prize", ""))
-        prize_currency = item.get("prize_currency", "USD")
-        if prize_amount:
-            if isinstance(prize_amount, (int, float)):
-                prize_str = f"{prize_currency} {prize_amount:,.0f}"
-            else:
-                prize_str = f"{prize_currency} {prize_amount}"
-        else:
-            prize_str = "Not Specified"
-
-        # Team size
-        min_t = item.get("min_team_size", "")
-        max_t = item.get("max_team_size", "")
-        team = f"Team: {min_t}-{max_t} members" if min_t and max_t else "Check Event Page"
-
-        # Location
-        is_online = item.get("is_online", True)
-        location_raw = item.get("location", "")
-        if is_online:
-            mode = "Online"
-            location = "Online"
-        elif "hybrid" in str(location_raw).lower():
-            mode = "Hybrid"
-            location = str(location_raw)
-        else:
-            mode = "Offline"
-            location = str(location_raw) if location_raw else "Offline"
-
-        hackathons.append({
-            "Hackathon Name": name,
-            "Platform": "Devfolio",
-            "Theme / Category": theme_str or "Open Theme",
-            "Organizer": item.get("org_name", item.get("organizer_name", "N/A")),
-            "Prize Pool": prize_str,
-            "Mode": mode,
-            "Team Eligibility": team,
-            "Registration Link": reg_link,
-            "Source URL": reg_link,
-            "External Source ID": item.get("id", slug),
-            "Image URL": extract_image_url(item, "https://devfolio.co"),
-            "Description": item.get("description", item.get("about", "")),
-            "Participation Restriction": item.get("eligibility", "Open to All"),
-            "Location": location,
-            "Start Date": _parse_timestamp(item.get("starts_at", item.get("start_date", ""))),
-            "End Date": _parse_timestamp(item.get("ends_at", item.get("end_date", ""))),
-            "Registration Deadline": _parse_timestamp(
-                item.get("application_closing_date", item.get("reg_deadline", ""))
-            ),
-            "Scraped At": datetime.utcnow().strftime("%d %b %Y %H:%M UTC"),
-        })
-
-    return hackathons
-
-
-def _extract_from_html_cards(html_text):
-    """Fallback: parse hackathon cards from raw HTML."""
-    hackathons = []
-    soup = BeautifulSoup(html_text, "html.parser")
-
-    # Devfolio renders hackathon cards as links with slugs
-    # Filter out navigation links (applied, open, upcoming, etc.)
-    EXCLUDED_SLUGS = {"applied", "open", "upcoming", "past", "hackathons", ""}
-
-    cards = soup.find_all("a", href=re.compile(r"/(hackathons?|h)/[a-z0-9-]+"))
-
-    seen_links = set()
-    for card in cards:
-        href = card.get("href", "")
-        if not href:
-            continue
-
-        # Extract slug and skip nav links
-        slug = href.rstrip("/").split("/")[-1]
-        if slug in EXCLUDED_SLUGS:
-            continue
-        if href in seen_links:
-            continue
-        seen_links.add(href)
-
-        # Build full URL
-        link = href if href.startswith("http") else f"https://devfolio.co{href}"
-
-        # Try to extract text from the card
-        text_content = card.get_text(separator="|", strip=True)
-        parts = [p.strip() for p in text_content.split("|") if p.strip()]
-
-        name = parts[0] if parts else slug.replace("-", " ").title()
-
-        # Skip very short names that are likely nav items
-        if len(name) < 3:
-            continue
-
-        hackathons.append({
-            "Hackathon Name": name,
-            "Platform": "Devfolio",
-            "Theme / Category": "Open Theme",
-            "Organizer": "N/A",
-            "Prize Pool": "Check Event Page",
-            "Mode": "Online",
-            "Team Eligibility": "Check Event Page",
-            "Registration Link": link,
-            "Source URL": link,
-            "External Source ID": slug,
-            "Image URL": image_from_html(card, "https://devfolio.co"),
-            "Participation Restriction": "Open to All",
-            "Location": "Online",
-            "Start Date": "Check Event Page",
-            "End Date": "Check Event Page",
-            "Registration Deadline": "Check Event Page",
-            "Scraped At": datetime.utcnow().strftime("%d %b %Y %H:%M UTC"),
-        })
-
-    return hackathons
-
-
-def fetch_hackathons(max_pages=5):
-    """
-    Fetch upcoming hackathons from Devfolio.
-
-    Returns:
-        list[dict]: List of hackathon dictionaries with standardized fields.
-    """
-    all_hackathons = []
-    seen_links = set()
-    successful_pages = 0
-
-    for page_url in DEVFOLIO_URLS:
+    if isinstance(value, (int, float)):
         try:
-            logger.info(f"Fetching Devfolio page: {page_url}")
-            resp = SESSION.get(page_url, headers=HEADERS, timeout=30)
-            resp.raise_for_status()
-            successful_pages += 1
-            html = resp.text
+            timestamp = value / 1000 if value > 1_000_000_000_000 else value
+            moment = datetime.fromtimestamp(timestamp, tz=timezone.utc)
+        except (OverflowError, OSError, ValueError):
+            return ""
+    else:
+        text = str(value).strip()
+        if len(text) == 10:
+            return parse_date(text)
+        try:
+            moment = datetime.fromisoformat(text.replace("Z", "+00:00"))
+        except ValueError:
+            return parse_date(text)
+        if moment.tzinfo is None:
+            moment = moment.replace(tzinfo=local_zone)
 
-            # Method 1: Try __NEXT_DATA__
-            page_hackathons = _extract_from_next_data(html)
-            if page_hackathons:
-                logger.info(f"Extracted {len(page_hackathons)} from __NEXT_DATA__ at {page_url}")
-            else:
-                # Method 2: Parse HTML cards
-                page_hackathons = _extract_from_html_cards(html)
-                if page_hackathons:
-                    logger.info(f"Extracted {len(page_hackathons)} from HTML cards at {page_url}")
+    return moment.astimezone(local_zone).date().isoformat()
 
-            # Deduplicate across pages
-            for h in page_hackathons:
-                link = h.get("Registration Link", "")
-                if link and link not in seen_links:
-                    seen_links.add(link)
-                    all_hackathons.append(h)
 
-        except requests.RequestException as e:
-            logger.error(f"Failed to fetch Devfolio page {page_url}: {e}")
-        except Exception as e:
-            logger.error(f"Devfolio scraper error on {page_url}: {e}", exc_info=True)
+def _extract_items(html_text: str) -> list[dict]:
+    """Read the explorer's server-rendered open/upcoming query data."""
+    soup = BeautifulSoup(html_text, "html.parser")
+    script = soup.find("script", id="__NEXT_DATA__")
+    if not script or not script.string:
+        return []
+    try:
+        props = json.loads(script.string).get("props", {}).get("pageProps", {})
+    except json.JSONDecodeError:
+        logger.warning("Could not decode Devfolio explorer __NEXT_DATA__.")
+        return []
 
-    logger.info(f"Total Devfolio hackathons: {len(all_hackathons)}")
-    if successful_pages == 0:
-        raise RuntimeError("Devfolio listing pages could not be fetched.")
-    return all_hackathons
+    items: list[dict] = []
+    for key in ("open_hackathons", "upcoming_hackathons"):
+        values = props.get(key)
+        if isinstance(values, list):
+            items.extend(item for item in values if isinstance(item, dict))
+
+    dehydrated = props.get("dehydratedState", {})
+    for query in dehydrated.get("queries", []) if isinstance(dehydrated, dict) else []:
+        data = query.get("state", {}).get("data", {}) if isinstance(query, dict) else {}
+        if isinstance(data, dict):
+            for key in ("open_hackathons", "upcoming_hackathons"):
+                values = data.get(key)
+                if isinstance(values, list):
+                    items.extend(item for item in values if isinstance(item, dict))
+            # Older explorer payloads used a single list.
+            if not any(isinstance(data.get(key), list) for key in ("open_hackathons", "upcoming_hackathons")):
+                for key in ("hackathons", "results"):
+                    values = data.get(key)
+                    if isinstance(values, list):
+                        items.extend(item for item in values if isinstance(item, dict))
+                        break
+        elif isinstance(data, list):
+            items.extend(item for item in data if isinstance(item, dict))
+
+    unique: dict[str, dict] = {}
+    for item in items:
+        key = str(item.get("uuid") or item.get("slug") or item.get("name") or "").strip()
+        if key:
+            unique[key] = item
+    return list(unique.values())
+
+
+def _page_image_and_description(event_url: str) -> tuple[str, str]:
+    """Read the official event page's banner and summary when the API omits them."""
+    try:
+        response = SESSION.get(event_url, headers=HEADERS, timeout=20)
+        response.raise_for_status()
+    except requests.RequestException as error:
+        logger.debug("Could not fetch Devfolio event page %s: %s", event_url, error)
+        return "", ""
+
+    soup = BeautifulSoup(response.text, "html.parser")
+    image = image_from_html(soup, event_url)
+    description_tag = (
+        soup.find("meta", attrs={"name": "description"})
+        or soup.find("meta", attrs={"property": "og:description"})
+    )
+    description = description_tag.get("content", "").strip() if description_tag else ""
+    return image, description
+
+
+def _themes(item: dict) -> str:
+    values = item.get("themes") or item.get("tags") or []
+    result = []
+    for value in values if isinstance(values, list) else [values]:
+        if isinstance(value, dict):
+            value = value.get("theme", value)
+            value = value.get("name", "") if isinstance(value, dict) else value
+        if value:
+            result.append(str(value))
+    return ", ".join(dict.fromkeys(result)) or "Open Theme"
+
+
+def _normalize_item(item: dict) -> dict:
+    settings = item.get("settings") if isinstance(item.get("settings"), dict) else {}
+    slug = str(item.get("slug") or item.get("hackathon_slug") or "").strip()
+    if not slug:
+        return {}
+
+    event_url = f"https://{slug}.devfolio.co/"
+    external_apply = settings.get("external_apply_url")
+    registration_url = external_apply if isinstance(external_apply, str) and external_apply.startswith("http") else event_url
+    event_timezone = item.get("timezone") or "UTC"
+
+    image = extract_image_url(settings) or extract_image_url(item)
+    description = str(item.get("description") or item.get("about") or "").strip()
+    if not image or not description:
+        page_image, page_description = _page_image_and_description(event_url)
+        image = image or page_image
+        description = description or page_description
+
+    is_online = item.get("is_online", True)
+    location = str(item.get("location") or settings.get("location") or "").strip()
+    if is_online:
+        mode, location = "Online", "Online"
+    elif "hybrid" in location.casefold():
+        mode = "Hybrid"
+    else:
+        mode = "In Person"
+        location = location or "In Person"
+
+    min_team = item.get("min_team_size") or settings.get("min_team_size")
+    max_team = item.get("max_team_size") or settings.get("max_team_size")
+    team_size = f"{min_team}-{max_team}" if min_team and max_team else ""
+
+    return {
+        "Hackathon Name": item.get("name") or item.get("title") or "",
+        "Platform": "Devfolio",
+        "Theme / Category": _themes(item),
+        "Organizer": item.get("organizer_name") or item.get("org_name") or "",
+        "Prize Pool": item.get("prize_amount") or item.get("total_prize") or "",
+        "Mode": mode,
+        "Team Size": team_size,
+        "Registration Link": registration_url,
+        "Source URL": event_url,
+        "External Source ID": item.get("uuid") or slug,
+        "Image URL": image,
+        "Description": description,
+        "Participation Restriction": item.get("eligibility") or settings.get("eligibility") or "Open to All",
+        "Location": location,
+        "Start Date": _parse_timestamp(item.get("starts_at") or item.get("start_date"), event_timezone),
+        "End Date": _parse_timestamp(item.get("ends_at") or item.get("end_date"), event_timezone),
+        "Registration Deadline": _parse_timestamp(
+            settings.get("reg_ends_at")
+            or item.get("application_closing_date")
+            or item.get("reg_deadline"),
+            event_timezone,
+        ),
+        "Scraped At": datetime.now(timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z"),
+    }
+
+
+def fetch_hackathons(max_pages: int = 1) -> list[dict]:
+    """Fetch date-rich open/upcoming events from Devfolio's official explorer."""
+    del max_pages  # The current explorer hydrates its open and upcoming lists in one page.
+    try:
+        response = SESSION.get(DEVFOLIO_EXPLORE_URL, headers=HEADERS, timeout=30)
+        response.raise_for_status()
+    except requests.RequestException as error:
+        logger.error("Devfolio explorer request failed: %s", error)
+        raise RuntimeError("Devfolio explorer could not be fetched.") from error
+
+    items = _extract_items(response.text)
+    events = [_normalize_item(item) for item in items]
+    events = [event for event in events if event.get("Hackathon Name") and event.get("Registration Link")]
+    if not events:
+        logger.warning("Devfolio explorer loaded but contained no parsable open/upcoming events.")
+    logger.info("Fetched %d open/upcoming hackathons from Devfolio.", len(events))
+    return events

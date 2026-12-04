@@ -6,6 +6,7 @@ Uses Devpost's public API to fetch upcoming hackathons.
 import requests
 from bs4 import BeautifulSoup
 import json
+import math
 import re
 import logging
 from datetime import datetime
@@ -112,6 +113,7 @@ def fetch_hackathons(max_pages=5):
     for page in range(1, max_pages + 1):
         params = {
             "page": page,
+            "per_page": 40,
             "status[]": "open",
             "order_by": "deadline",
         }
@@ -188,8 +190,12 @@ def fetch_hackathons(max_pages=5):
                 "Location": location_display,
                 "Start Date": start_d,
                 "End Date": end_d,
+                # Devpost defines the submission-period end as the cutoff for new registrations.
                 "Registration Deadline": _parse_date(
-                    item.get("submission_deadline", item.get("deadline", ""))
+                    item.get("registration_deadline")
+                    or item.get("submission_deadline")
+                    or item.get("deadline")
+                    or (end_d if date_period else "")
                 ),
                 "Scraped At": datetime.utcnow().strftime("%d %b %Y %H:%M UTC"),
             }
@@ -197,7 +203,9 @@ def fetch_hackathons(max_pages=5):
 
         # Check pagination
         meta = data.get("meta", {})
-        total_pages = meta.get("total_pages", meta.get("last_page", 1))
+        per_page = int(meta.get("per_page") or len(hackathons_data) or 1)
+        total_count = int(meta.get("total_count") or 0)
+        total_pages = math.ceil(total_count / per_page) if total_count else page
         if page >= total_pages:
             break
 
